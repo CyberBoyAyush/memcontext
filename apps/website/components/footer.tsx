@@ -111,6 +111,14 @@ export function Footer() {
                   </li>
                   <li>
                     <Link
+                      href="/plugins"
+                      className="text-sm text-foreground-muted hover:text-foreground transition-colors"
+                    >
+                      Plugins
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
                       href="/pricing"
                       className="text-sm text-foreground-muted hover:text-foreground transition-colors"
                     >

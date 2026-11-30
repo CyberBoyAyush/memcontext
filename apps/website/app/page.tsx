@@ -7,6 +7,7 @@ import {
   ContextVault,
   MemoryPipeline,
   UseCases,
+  PluginsSection,
   HowItWorks,
   FAQ,
   FinalCTA,
@@ -25,6 +26,7 @@ export default function Home() {
         <MemoryPipeline />
         <HowItWorks />
         <UseCases />
+        <PluginsSection />
         <LaunchVideo />
         <FAQ />
         <FinalCTA />

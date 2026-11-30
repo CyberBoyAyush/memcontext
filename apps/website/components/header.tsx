@@ -669,6 +669,12 @@ export function Header() {
               onClose={closeDropdown}
             />
             <Link
+              href="/plugins"
+              className="text-sm lg:text-base text-foreground-muted hover:text-foreground transition-colors link-underline"
+            >
+              Plugins
+            </Link>
+            <Link
               href="/pricing"
               className="text-sm lg:text-base text-foreground-muted hover:text-foreground transition-colors link-underline"
             >
@@ -811,8 +817,15 @@ export function Header() {
               );
             })}
 
-            {/* Pricing */}
+            {/* Plugins + Pricing */}
             <div className="my-2 border-t border-border/40" />
+            <Link
+              href="/plugins"
+              onClick={() => setIsMobileMenuOpen(false)}
+              className="block py-3 text-base text-foreground hover:bg-surface-elevated rounded-lg px-3 transition-all font-medium"
+            >
+              Plugins
+            </Link>
             <Link
               href="/pricing"
               onClick={() => setIsMobileMenuOpen(false)}

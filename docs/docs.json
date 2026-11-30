@@ -68,6 +68,7 @@
       {
         "group": "Guides",
         "pages": [
+          "guides/plugins",
           "guides/mcp-setup",
           "guides/evolving-memory",
           "guides/building-with-memcontext"

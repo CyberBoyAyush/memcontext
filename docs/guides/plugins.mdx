@@ -1,0 +1,141 @@
+---
+title: "Plugins"
+description: "Give Claude Code, Codex, Cursor, Gemini CLI, OpenCode, OpenClaw and 20+ more AI apps your MemContext memory with one command."
+---
+
+MemContext plugins load your memory into AI coding agents automatically. Every new session starts with your preferences, the project's decisions and the latest "In progress" note, each prompt pulls in the memories relevant to it, and finished turns are saved back to MemContext. One sign-in covers every app, and they all share the same memory.
+
+## Install
+
+You need [Node.js](https://nodejs.org) 18 or newer and a MemContext account at [app.memcontext.in](https://app.memcontext.in).
+
+```bash
+npx memcontext-plugin install
+```
+
+The installer finds every AI app on your machine, installs the right plugin into each one, and signs you in once in the browser. Restart your apps and start a new chat.
+
+```bash
+npx memcontext-plugin status   # check the connection and current project
+```
+
+<Tip>
+  The plugin source, every supported app and the full changelog are on
+  [GitHub](https://github.com/CyberBoyAyush/memcontext-plugins).
+</Tip>
+
+## Plugin or MCP only?
+
+With the [MCP server](/guides/mcp-setup) alone, the model has to decide to search memory, and it often doesn't. Plugins use each app's lifecycle hooks to put the right memory in context before the first token, and they keep the MCP tools for explicit saves and searches.
+
+| | Plugin | MCP only |
+|---|---|---|
+| Memory at the start of every session | Yes | Only if the model searches |
+| Relevant memories on every prompt | Yes, automatically | Only if the model searches |
+| Conversations saved automatically | Yes | Only explicit saves |
+| Unfinished work handed to the next session | Yes | No |
+
+In our tests, Claude Code answered 6 of 6 memory questions with the plugin and 4 of 6 with MCP only. Codex answered 6 of 6 with the plugin and 2 of 6 with MCP only.
+
+## Supported apps
+
+| App | What you get |
+|---|---|
+| Claude Code | Session and per-prompt memory, capture, compaction handoff, skills, MCP |
+| Codex CLI / ChatGPT desktop | Session and per-prompt memory, capture, skills, MCP |
+| Cursor | Session memory, prompt recall, capture, rules, skills, MCP |
+| Gemini CLI | Session and per-prompt memory, capture, skills, MCP |
+| Antigravity | Session and per-prompt memory, capture, rules, skills, MCP |
+| OpenCode and Kilo Code | Per-turn memory, capture, compaction handoff, skills, MCP |
+| OpenClaw | Per-prompt memory, capture, memory tools, `/remember` and `/recall` |
+| Hermes Agent | Per-turn memory, capture, skills, MCP |
+| Amp | Per-turn memory, capture, skills, MCP |
+| Grok Build | Capture, skills, MCP |
+| Factory Droid, Devin, Augment, GitHub Copilot CLI | Hooks, skills and MCP, to each app's limits |
+| Qwen Code, Kiro | Skills and MCP |
+| VS Code, Zed, Warp, Cline, Windsurf, Goose | MemContext MCP tools |
+| Claude.ai, ChatGPT, Gemini (web) | MemContext connector |
+
+Run `npx memcontext-plugin list` to see which apps are on your machine and what is installed.
+
+## Install inside one app
+
+If you only use one app, you can install the plugin from inside it, then sign in once with `npx memcontext-plugin login`.
+
+<Tabs>
+  <Tab title="Claude Code">
+    ```text
+    /plugin marketplace add CyberBoyAyush/memcontext-plugins
+    /plugin install memcontext@memcontext
+    ```
+  </Tab>
+  <Tab title="Codex">
+    ```bash
+    codex plugin marketplace add CyberBoyAyush/memcontext-plugins
+    codex plugin add memcontext@memcontext
+    ```
+    Codex's automatic memory hooks come from `npx memcontext-plugin install`.
+  </Tab>
+  <Tab title="Cursor">
+    Open **Settings → Plugins → From GitHub repository** and enter `CyberBoyAyush/memcontext-plugins`.
+  </Tab>
+  <Tab title="Gemini CLI">
+    ```bash
+    gemini extensions install https://github.com/CyberBoyAyush/memcontext-plugins --ref gemini
+    ```
+  </Tab>
+  <Tab title="OpenCode / Kilo">
+    Add the plugin to your config. OpenCode 2.x uses `plugins`:
+    ```json
+    { "plugins": ["opencode-memcontext@latest"] }
+    ```
+    OpenCode 1.x and Kilo Code use `plugin`. See [opencode-memcontext](https://www.npmjs.com/package/opencode-memcontext) for options.
+  </Tab>
+  <Tab title="OpenClaw">
+    ```bash
+    openclaw plugins install openclaw-memcontext
+    openclaw memcontext setup
+    ```
+    `setup` signs you in itself. See [openclaw-memcontext](https://www.npmjs.com/package/openclaw-memcontext) for options.
+  </Tab>
+</Tabs>
+
+## Commands
+
+```bash
+npx memcontext-plugin install                        # detect apps, install everywhere, sign in
+npx memcontext-plugin install --only claude-code,cursor
+npx memcontext-plugin install --dry-run              # show every step, change nothing
+npx memcontext-plugin update                         # refresh every installed plugin
+npx memcontext-plugin login                          # browser sign-in, shared by every plugin
+npx memcontext-plugin login --api-key mc_...         # or an API key (CI, servers)
+npx memcontext-plugin status
+npx memcontext-plugin list
+npx memcontext-plugin uninstall --all
+npx memcontext-plugin logout
+```
+
+## Privacy and control
+
+- **Your opt-outs win.** Set `"capture": false` in `~/.memcontext/settings.json` (all repos) or `<repo>/.memcontext/config.json` (one repo), or set `MEMCONTEXT_CAPTURE=0`. No repo config or plugin option can turn it back on, and a conversation that ever ran with capture off is never uploaded.
+- **Private text stays local.** Text inside `<private>…</private>` is removed before upload, and MemContext redacts secrets.
+- **One conversation, one account.** Each conversation stays with the MemContext account that started it.
+- **Group chats stay private.** OpenClaw and Hermes don't use or save your memory in group, channel or other people's chats unless you opt in.
+
+## Configuration
+
+```json
+{
+  "enabled": true,
+  "injectOnStart": true,
+  "recallOnPrompt": true,
+  "capture": true,
+  "startTokens": 900,
+  "promptTokens": 450,
+  "project": ""
+}
+```
+
+Put this in `~/.memcontext/settings.json` or `<repo>/.memcontext/config.json`. Environment overrides: `MEMCONTEXT_API_KEY`, `MEMCONTEXT_DISABLE=1`, `MEMCONTEXT_RECALL=0`, `MEMCONTEXT_CAPTURE=0`, `MEMCONTEXT_PROJECT=name`.
+
+The project is the repository name from your git remote, so every app working in the same repo shares the same project memory. See [Scopes and projects](/concepts/scopes-and-projects).

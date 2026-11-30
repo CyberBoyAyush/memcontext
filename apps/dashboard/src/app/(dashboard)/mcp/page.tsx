@@ -7,12 +7,14 @@ import {
   FileCode2,
   KeyRound,
   Plug,
+  Puzzle,
   Server,
   ShieldCheck,
   Unplug,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { oauthClients } from "@/lib/mcp-config";
+import { PLUGIN_LOGOS } from "@/lib/plugins-config";
 import { McpSetupBadge } from "@/components/mcp-setup-badge";
 import { McpConnections } from "@/components/mcp-connections";
 
@@ -174,6 +176,57 @@ function ApiKeyCard() {
   );
 }
 
+const PLUGIN_BANNER_LOGOS = [
+  { name: "Claude Code", logo: PLUGIN_LOGOS.claude },
+  { name: "Codex", logo: PLUGIN_LOGOS.codex },
+  { name: "Cursor", logo: PLUGIN_LOGOS.cursor },
+  { name: "Gemini CLI", logo: PLUGIN_LOGOS.gemini },
+  { name: "OpenCode", logo: PLUGIN_LOGOS.opencode },
+];
+
+function PluginsBanner() {
+  return (
+    <Link
+      href="/plugins"
+      className={cn(
+        "group relative flex flex-col gap-4 overflow-hidden rounded-2xl border border-accent/25 bg-surface px-5 py-4 sm:flex-row sm:items-center",
+        "transition-all duration-200 hover:border-accent/45 hover:shadow-[0_8px_32px_var(--accent-light)]",
+        cardFocus,
+      )}
+    >
+      <div
+        className="pointer-events-none absolute inset-0 bg-linear-to-r from-accent/[0.08] via-accent/[0.02] to-transparent"
+        aria-hidden
+      />
+      <ul className="relative flex shrink-0 -space-x-2" aria-label="Coding agents">
+        {PLUGIN_BANNER_LOGOS.map(({ name, logo }) => (
+          <li
+            key={name}
+            title={name}
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-elevated shadow-sm ring-2 ring-surface transition-transform duration-200 group-hover:-translate-y-0.5 [&_svg]:h-4 [&_svg]:w-4"
+          >
+            {logo}
+          </li>
+        ))}
+      </ul>
+      <div className="relative min-w-0 flex-1">
+        <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
+          <Puzzle className="h-3.5 w-3.5 text-accent" aria-hidden />
+          Using Claude Code, Codex, Cursor, Gemini CLI or OpenCode?
+        </p>
+        <p className="mt-0.5 text-xs text-foreground-muted">
+          Install the MemContext plugin. Memory loads automatically, no tool
+          calls needed.
+        </p>
+      </div>
+      <span className="relative inline-flex h-8 shrink-0 items-center gap-1.5 self-start rounded-lg bg-accent px-3.5 text-xs font-medium text-accent-foreground shadow-sm transition-shadow duration-200 group-hover:shadow-[0_4px_20px_var(--accent-glow)] sm:self-auto">
+        Install plugin
+        <ArrowRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
+      </span>
+    </Link>
+  );
+}
+
 function ComparisonStrip() {
   return (
     <div className="overflow-hidden rounded-xl border border-border">
@@ -208,6 +261,10 @@ export default function McpPage() {
   return (
     <div className="min-h-[calc(100vh-48px)] flex flex-col items-center justify-center py-4 animate-fade-in">
       <div className="w-full max-w-4xl">
+        <div className="mb-8">
+          <PluginsBanner />
+        </div>
+
         <div className="pb-8 text-center">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated/60 px-2.5 py-1 text-[11px] font-medium text-foreground-muted">
             <Plug className="h-3 w-3 text-accent" />
