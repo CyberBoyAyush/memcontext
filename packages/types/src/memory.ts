@@ -145,6 +145,10 @@ export interface ListMemoryItem {
   validFrom?: Date;
   validUntil?: Date;
   version: number;
+  /** App that wrote the memory (claude-code, codex, ...). */
+  client?: string | null;
+  /** Synced chat session the memory was learned from. */
+  ingestSessionId?: string | null;
   createdAt: Date;
 }
 
@@ -644,4 +648,48 @@ export interface MemoryGraphResponse {
     relationLinks: number;
     derivedLinks: number;
   };
+}
+
+// === Synced chat sessions (plugins, hooks, importers) ===
+
+export type IngestSessionStatus = "processing" | "synced" | "deferred" | "failed";
+
+export interface IngestSession {
+  id: string;
+  /** The app's own session id. */
+  sessionKey: string;
+  client: string | null;
+  project: string | null;
+  source: string | null;
+  chunksQueued: number;
+  chunksSkipped: number;
+  /** Chunks held back in the latest request (per-request cap or plan limit). */
+  chunksDeferred: number;
+  finalReceived: boolean;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  memoryCount: number;
+  jobs: { pending: number; processing: number; completed: number; failed: number };
+  status: IngestSessionStatus;
+}
+
+export interface ListIngestSessionsResponse {
+  sessions: IngestSession[];
+  total: number;
+  /** Apps that have synced sessions, for filtering. */
+  clients: string[];
+}
+
+export interface IngestSessionMemory {
+  id: string;
+  content: string;
+  category: string | null;
+  project: string | null;
+  version: number;
+  createdAt: string;
+}
+
+export interface IngestSessionDetailResponse {
+  session: IngestSession;
+  memories: IngestSessionMemory[];
 }

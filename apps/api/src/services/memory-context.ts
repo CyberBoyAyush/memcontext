@@ -11,7 +11,7 @@ import type {
   SetHandoffResponse,
   TranscriptMessage,
 } from "@memcontext/types";
-import { db, memories, memorySources } from "../db/index.js";
+import { db, ingestSessions, memories, memorySources } from "../db/index.js";
 import { generateEmbedding } from "./embedding.js";
 import { enqueueTranscriptChunk, searchMemories } from "./memory.js";
 import { checkMemoryLimit, incrementMemoryCount } from "./subscription.js";
@@ -342,6 +342,34 @@ async function recentMemories(params: Owner & { scope?: string }): Promise<Memor
   }));
 }
 
+/** Find or create the synced-session row; plugins split long sessions as "<id>#2", "<id>#3", ... */
+async function upsertIngestSession(
+  params: Owner & { sessionId: string; scope: string; project: string; client?: string; source: MemorySource },
+): Promise<string> {
+  const sessionKey = params.sessionId.replace(/#\d+$/, "");
+  const [row] = await db
+    .insert(ingestSessions)
+    .values({
+      userId: params.userId,
+      workspaceId: params.workspaceId,
+      scope: params.scope,
+      sessionKey,
+      client: params.client ?? null,
+      project: params.project || null,
+      source: params.source,
+    })
+    .onConflictDoUpdate({
+      target: [ingestSessions.workspaceId, ingestSessions.userId, ingestSessions.scope, ingestSessions.sessionKey],
+      set: {
+        lastSeenAt: new Date(),
+        client: sql`coalesce(excluded.client, ${ingestSessions.client})`,
+        project: sql`coalesce(excluded.project, ${ingestSessions.project})`,
+      },
+    })
+    .returning({ id: ingestSessions.id });
+  return row.id;
+}
+
 /** Queue a chat transcript for background extraction. Re-sending the same transcript is a no-op. */
 export async function ingestTranscript(
   params: Owner & {
@@ -365,6 +393,7 @@ export async function ingestTranscript(
       .digest("hex"),
   );
   const maxChunks = params.maxChunks ?? MAX_INGEST_CHUNKS;
+  const ingestSessionId = await upsertIngestSession({ ...params, scope, project });
 
   const existing = hashes.length
     ? await db
@@ -408,6 +437,7 @@ export async function ingestTranscript(
         date: days[i] ?? params.date,
         sourceDate: days[i] ?? params.date,
         source: params.source,
+        ingestSessionId,
       });
       if (result.status === "limit_exceeded") {
         limitExceeded = true;
@@ -425,6 +455,18 @@ export async function ingestTranscript(
       throw error;
     }
   }
+
+  await db
+    .update(ingestSessions)
+    .set({
+      chunksQueued: sql`${ingestSessions.chunksQueued} + ${jobIds.length}`,
+      chunksSkipped: sql`${ingestSessions.chunksSkipped} + ${skipped}`,
+      // Deferred chunks are re-sent later, so this tracks the latest request only.
+      chunksDeferred: deferred,
+      lastSeenAt: new Date(),
+      ...(params.final ? { finalReceived: true } : {}),
+    })
+    .where(eq(ingestSessions.id, ingestSessionId));
 
   logger.info(
     { userId: params.userId, sessionId: params.sessionId, chunks: chunks.length, accepted: jobIds.length, skipped, deferred, redacted },

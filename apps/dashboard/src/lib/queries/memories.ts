@@ -16,6 +16,8 @@ interface Memory {
   category: string | null;
   project: string | null;
   source: string;
+  client?: string | null;
+  ingestSessionId?: string | null;
   validFrom?: string | null;
   validUntil?: string | null;
   version?: number;
@@ -44,6 +46,7 @@ interface ListMemoriesParams {
   search?: string;
   scope?: string;
   sort?: "asc" | "desc";
+  sessionId?: string;
 }
 
 export interface MemoryHierarchyProject {
@@ -105,6 +108,7 @@ export const memoriesQueryOptions = (params?: ListMemoriesParams) =>
       if (params?.search) searchParams.set("search", params.search);
       if (params?.scope) searchParams.set("scope", params.scope);
       if (params?.sort) searchParams.set("sort", params.sort);
+      if (params?.sessionId) searchParams.set("sessionId", params.sessionId);
 
       const query = searchParams.toString();
       return api.get<ListMemoriesResponse>(

@@ -92,6 +92,8 @@ interface SaveMemoryParams {
   validUntil?: string;
   /** Day (YYYY-MM-DD) the fact was said, for imported/ingested transcripts. */
   sourceDate?: string;
+  /** Synced chat session the fact was learned from. */
+  ingestSessionId?: string;
 }
 
 type SaveMemoryResult =
@@ -385,6 +387,7 @@ async function saveAtomicMemory(
                 project,
                 source,
                 client: params.client ?? null,
+                ingestSessionId: params.ingestSessionId ?? null,
                 validFrom: validFromDate,
                 validUntil: validUntilDate,
               })
@@ -423,6 +426,7 @@ async function saveAtomicMemory(
               project,
               source,
               client: params.client ?? null,
+              ingestSessionId: params.ingestSessionId ?? null,
               validFrom: validFromDate,
               validUntil: validUntilDate,
             })
@@ -562,6 +566,7 @@ async function saveAtomicMemory(
                 project: project ?? targetMemory.project,
                 source,
                 client: params.client ?? null,
+                ingestSessionId: params.ingestSessionId ?? null,
                 supersedesId: targetMemory.id,
                 rootId: targetMemory.rootId ?? targetMemory.id,
                 version: targetMemory.version + 1,
@@ -601,6 +606,7 @@ async function saveAtomicMemory(
               project: project ?? targetMemory.project,
               source,
               client: params.client ?? null,
+              ingestSessionId: params.ingestSessionId ?? null,
               supersedesId: targetMemory.id,
               rootId: targetMemory.rootId ?? targetMemory.id,
               version: targetMemory.version + 1,
@@ -682,6 +688,7 @@ async function saveAtomicMemory(
               project,
               source,
               client: params.client ?? null,
+              ingestSessionId: params.ingestSessionId ?? null,
               validFrom: validFromDate,
               validUntil: validUntilDate,
             })
@@ -730,6 +737,7 @@ async function saveAtomicMemory(
             project,
             source,
             client: params.client ?? null,
+            ingestSessionId: params.ingestSessionId ?? null,
             validFrom: validFromDate,
             validUntil: validUntilDate,
           })
@@ -797,8 +805,10 @@ export async function enqueueTranscriptChunk(params: {
   /** Latest day in the chunk; an older fact never supersedes a newer memory. */
   sourceDate?: string;
   source: MemorySource;
+  ingestSessionId?: string;
 }): Promise<SaveMemoryResult> {
   return enqueueLongMemorySource({
+    ingestSessionId: params.ingestSessionId,
     userId: params.userId,
     workspaceId: params.workspaceId,
     content: params.content,
@@ -873,6 +883,7 @@ async function enqueueLongMemorySource(
         status: "pending",
         reservedSlots,
         contentHash: params.contentHash,
+        ingestSessionId: params.ingestSessionId,
         title: params.transcript ? `transcript:${params.transcript.sessionId}`.slice(0, 200) : undefined,
         payload: {
           ...payload,
@@ -1030,6 +1041,7 @@ async function processMemorySource(memorySource: MemorySourceRow) {
         validUntil: payload.validUntil ?? undefined,
         vaultId: memorySource.vaultId ?? undefined,
         sourceDate: payload.mode === "transcript" ? (payload.sourceDate ?? payload.date) : undefined,
+        ingestSessionId: memorySource.ingestSessionId ?? undefined,
       },
       {
         scope: memorySource.scope ?? undefined,
@@ -1932,6 +1944,7 @@ interface ListMemoriesParams {
   projects?: string[];
   search?: string;
   sort?: "asc" | "desc";
+  ingestSessionId?: string;
 }
 
 interface ListMemoriesResult {
@@ -1942,6 +1955,8 @@ interface ListMemoriesResult {
     scope: string | null;
     project: string | null;
     source: string;
+    client: string | null;
+    ingestSessionId: string | null;
     createdAt: Date;
   }>;
   total: number;
@@ -2279,6 +2294,10 @@ export async function listMemories(
     conditions.push(like(memories.project, `%${escapedProject}%`));
   }
 
+  if (params.ingestSessionId) {
+    conditions.push(eq(memories.ingestSessionId, params.ingestSessionId));
+  }
+
   if (search) {
     const escapedSearch = search
       .replace(/\\/g, "\\\\")
@@ -2299,6 +2318,8 @@ export async function listMemories(
         validFrom: memories.validFrom,
         validUntil: memories.validUntil,
         version: memories.version,
+        client: memories.client,
+        ingestSessionId: memories.ingestSessionId,
         createdAt: memories.createdAt,
       })
       .from(memories)

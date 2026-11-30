@@ -24,6 +24,7 @@ import {
   Envelope,
   BookOpen,
   ShareNetwork,
+  ChatsCircle,
   Vault,
   Buildings,
   Plus,
@@ -86,6 +87,7 @@ const navGroups: NavGroup[] = [
       { label: "Memories", href: "/memories", icon: Brain },
       { label: "Context Vault", href: "/context-vault", icon: Vault },
       { label: "Memory Graph", href: "/memories/graph", icon: ShareNetwork },
+      { label: "Sessions", href: "/sessions", icon: ChatsCircle },
     ],
   },
   {

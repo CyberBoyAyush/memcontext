@@ -98,6 +98,46 @@ export const apiKeys = pgTable(
   ],
 );
 
+/**
+ * One row per chat session synced by a plugin, hook or importer (`POST /api/memories/ingest`). Holds sync
+ * metadata only, never the conversation text; memories extracted from it point back here.
+ */
+export const ingestSessions = pgTable(
+  "ingest_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id").notNull(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    scope: text("scope").notNull().default(""),
+    // The app's own session id (segment suffixes like "#2" removed).
+    sessionKey: text("session_key").notNull(),
+    client: text("client"),
+    project: text("project"),
+    source: text("source"),
+    chunksQueued: integer("chunks_queued").notNull().default(0),
+    chunksSkipped: integer("chunks_skipped").notNull().default(0),
+    chunksDeferred: integer("chunks_deferred").notNull().default(0),
+    finalReceived: boolean("final_received").notNull().default(false),
+    firstSeenAt: timestamp("first_seen_at").defaultNow().notNull(),
+    lastSeenAt: timestamp("last_seen_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("ingest_sessions_owner_key_uidx").on(
+      table.workspaceId,
+      table.userId,
+      table.scope,
+      table.sessionKey,
+    ),
+    index("ingest_sessions_owner_last_seen_idx").on(
+      table.workspaceId,
+      table.userId,
+      table.lastSeenAt,
+    ),
+  ],
+);
+
 export const memories = pgTable(
   "memories",
   {
@@ -120,6 +160,10 @@ export const memories = pgTable(
     client: text("client"),
     // null = normal memory; "handoff" = latest "in progress" note per project.
     kind: text("kind"),
+    // Synced chat session this memory was learned from, when known.
+    ingestSessionId: uuid("ingest_session_id").references(() => ingestSessions.id, {
+      onDelete: "set null",
+    }),
     isCurrent: boolean("is_current").default(true).notNull(),
     supersedesId: uuid("supersedes_id"),
     rootId: uuid("root_id"),
@@ -165,6 +209,7 @@ export const memories = pgTable(
         sql`${table.kind} = 'handoff' AND ${table.isCurrent} = true AND ${table.deletedAt} IS NULL`,
       ),
     index("memories_supersedes_idx").on(table.supersedesId),
+    index("memories_ingest_session_idx").on(table.ingestSessionId),
     index("memories_root_idx").on(table.rootId),
     index("memories_valid_until_idx").on(table.validUntil),
   ],
@@ -206,6 +251,10 @@ export const memorySources = pgTable(
     heartbeatAt: timestamp("heartbeat_at"),
     nextRunAt: timestamp("next_run_at"),
     payload: jsonb("payload").notNull(),
+    // Synced chat session this transcript chunk belongs to (transcript jobs only).
+    ingestSessionId: uuid("ingest_session_id").references(() => ingestSessions.id, {
+      onDelete: "set null",
+    }),
     error: text("error"),
     startedAt: timestamp("started_at"),
     completedAt: timestamp("completed_at"),
@@ -236,6 +285,7 @@ export const memorySources = pgTable(
       table.processingPhase,
     ),
     index("memory_sources_vault_status_idx").on(table.vaultId, table.status),
+    index("memory_sources_ingest_session_idx").on(table.ingestSessionId),
     index("memory_sources_workspace_vault_idx").on(
       table.workspaceId,
       table.vaultId,
