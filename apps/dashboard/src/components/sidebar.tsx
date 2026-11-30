@@ -13,6 +13,7 @@ import {
   Sun,
   Moon,
   Plugs,
+  PuzzlePiece,
   User,
   SignOut,
   ArrowSquareOut,
@@ -91,6 +92,7 @@ const navGroups: NavGroup[] = [
     title: "Developer",
     items: [
       { label: "API Keys", href: "/api-keys", icon: Key },
+      { label: "Plugins", href: "/plugins", icon: PuzzlePiece },
       { label: "MCP Setup", href: "/mcp", icon: Plugs },
       { label: "Docs", href: "https://docs.memcontext.in", icon: BookOpen },
     ],

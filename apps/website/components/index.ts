@@ -8,6 +8,7 @@ export { ContextVault } from "./context-vault";
 export { MemoryPipeline } from "./memory-pipeline";
 export { UseCases } from "./use-cases";
 export { HowItWorks } from "./how-it-works";
+export { PluginsSection } from "./plugins-section";
 export { Pricing } from "./pricing";
 export { FAQ } from "./faq";
 export { FinalCTA } from "./final-cta";
