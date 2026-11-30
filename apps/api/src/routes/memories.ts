@@ -53,6 +53,7 @@ import {
   setHandoff,
 } from "../services/memory-context.js";
 import { isHandoffContent, isValidDay } from "../lib/memory-context.js";
+import { getIngestSession, listIngestSessions } from "../services/ingest-sessions.js";
 
 const app = new Hono<{
   Variables: {
@@ -163,6 +164,16 @@ const listMemorySchema = z.object({
   project: z.string().max(500).optional(),
   search: z.string().max(200, "Search query too long").optional(),
   sort: z.enum(["asc", "desc"]).optional().default("desc"),
+  workspaceId: z.string().uuid().optional(),
+  sessionId: z.string().uuid().optional(),
+});
+
+const listSessionsSchema = z.object({
+  limit: z.coerce.number().min(1).max(100).optional().default(25),
+  offset: z.coerce.number().min(0).optional().default(0),
+  scope: z.string().trim().min(1).max(200, "Scope too long").optional(),
+  client: z.string().trim().max(80).optional(),
+  project: z.string().max(100).optional(),
   workspaceId: z.string().uuid().optional(),
 });
 
@@ -670,8 +681,53 @@ app.get(
       projects: projects?.length ? projects : undefined,
       search: query.search,
       sort: query.sort,
+      ingestSessionId: query.sessionId,
     });
 
+    return c.json(result);
+  },
+);
+
+// GET /sessions - Chat sessions synced by plugins/hooks (sync metadata only, no conversation text)
+app.get(
+  "/sessions",
+  eitherAuthMiddleware,
+  zValidator("query", listSessionsSchema),
+  async (c) => {
+    const auth = c.get("auth");
+    const query = c.req.valid("query");
+    const workspaceId = await resolveMemoryWorkspace(auth, query.workspaceId);
+    const result = await listIngestSessions({
+      userId: auth.userId,
+      workspaceId,
+      scope: query.scope,
+      client: query.client,
+      project: query.project,
+      limit: query.limit,
+      offset: query.offset,
+    });
+    return c.json(result);
+  },
+);
+
+// GET /sessions/:id - One synced session and the memories learned from it
+app.get(
+  "/sessions/:id",
+  eitherAuthMiddleware,
+  zValidator("param", memoryIdParamSchema),
+  zValidator("query", scopedQuerySchema),
+  async (c) => {
+    const auth = c.get("auth");
+    const { id } = c.req.valid("param");
+    const query = c.req.valid("query");
+    const workspaceId = await resolveMemoryWorkspace(auth, query.workspaceId);
+    const result = await getIngestSession({
+      id,
+      userId: auth.userId,
+      workspaceId,
+      scope: query.scope,
+    });
+    if (!result) throw new HTTPException(404, { message: "Session not found" });
     return c.json(result);
   },
 );

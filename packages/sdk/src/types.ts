@@ -172,6 +172,10 @@ export interface ListMemoryItem {
   validFrom?: Date;
   validUntil?: Date;
   version: number;
+  /** App that wrote the memory (claude-code, codex, ...). */
+  client?: string | null;
+  /** Synced chat session the memory was learned from. */
+  ingestSessionId?: string | null;
   createdAt: Date;
 }
 

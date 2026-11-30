@@ -10,6 +10,7 @@ const protectedPrefixes = [
   "/legend",
   "/mcp",
   "/plugins",
+  "/sessions",
   "/context-vault",
 ];
 

@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { Suspense, useState, useEffect } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Brain,
@@ -21,6 +22,7 @@ import {
   FileText,
   Globe,
   ArrowsClockwise,
+  ChatsCircle,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -52,6 +54,11 @@ import { VaultMemoryDetailPanel } from "@/components/vault-memory-detail-panel";
 import { ThemedSelect } from "@/components/ui/themed-select";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useWorkspace } from "@/providers/workspace-provider";
+import {
+  LearnedFromChip,
+  ViaClientLabel,
+} from "@/components/sessions/learned-from-chip";
+import { shortSessionKey } from "@/lib/session-clients";
 
 interface Memory {
   id: string;
@@ -59,10 +66,32 @@ interface Memory {
   category: string | null;
   project: string | null;
   source: string;
+  client?: string | null;
+  ingestSessionId?: string | null;
   validFrom?: string | null;
   validUntil?: string | null;
   version?: number;
   createdAt: string;
+}
+
+function MemoryOrigin({
+  memory,
+  scope,
+}: {
+  memory: Memory;
+  scope?: string | null;
+}) {
+  if (memory.ingestSessionId) {
+    return (
+      <LearnedFromChip
+        sessionId={memory.ingestSessionId}
+        client={memory.client ?? null}
+        scope={scope}
+      />
+    );
+  }
+  if (memory.client) return <ViaClientLabel client={memory.client} />;
+  return null;
 }
 
 function getTemporalStatus(memory: Memory): {
@@ -525,6 +554,16 @@ function MemoryDetailPanel({
                   <span className="text-sm">{memory.source}</span>
                 </div>
               </div>
+
+              {(memory.ingestSessionId || memory.client) && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-medium text-foreground-muted uppercase tracking-wider">
+                    <ChatsCircle className="h-3.5 w-3.5" />
+                    Origin
+                  </div>
+                  <MemoryOrigin memory={memory} scope={scope} />
+                </div>
+              )}
 
               {temporalStatus && (
                 <div className="space-y-2">
@@ -1123,9 +1162,15 @@ function ProjectFilter({
   );
 }
 
-export default function MemoriesPage() {
+function MemoriesPageContent() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const sessionFilter = searchParams.get("session");
   const [source, setSource] = useState<MemoryViewSource>({ type: "user" });
-  const [selectedScope, setSelectedScope] = useState<string | null>(null);
+  const [selectedScope, setSelectedScope] = useState<string | null>(
+    () => searchParams.get("scope"),
+  );
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
   const [searchInput, setSearchInput] = useState("");
@@ -1259,6 +1304,7 @@ export default function MemoriesPage() {
       scope: selectedScope ?? undefined,
       sort: sortOrder,
       workspaceId: activeWorkspaceId,
+      sessionId: sessionFilter ?? undefined,
     }),
     enabled: !isWorkspace && !!activeWorkspaceId,
   });
@@ -1376,11 +1422,21 @@ export default function MemoriesPage() {
   const totalMemoriesCount =
     (hierarchy?.global.count ?? 0) +
     (hierarchy?.scopes.reduce((sum, scope) => sum + scope.count, 0) ?? 0);
+  const hasSessionFilter = !isWorkspace && !!sessionFilter;
   const hasActiveFilters =
+    hasSessionFilter ||
     selectedCategories.length > 0 ||
     selectedProjects.length > 0 ||
     search.trim().length > 0;
   const shouldShowResetFilters = hasActiveFilters && totalMemoriesCount > 0;
+
+  function clearSessionFilter() {
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("session");
+    const query = params.toString();
+    router.replace(`${pathname}${query ? `?${query}` : ""}`, { scroll: false });
+    setPage(0);
+  }
 
   function handleRefresh() {
     if (isWorkspace) {
@@ -1406,6 +1462,21 @@ export default function MemoriesPage() {
 
         {/* Search and Filters */}
         <div className="flex flex-wrap items-center gap-2">
+          {hasSessionFilter && sessionFilter && (
+            <span className="inline-flex h-10 items-center gap-1.5 rounded-full border border-accent bg-accent/10 pl-3 pr-1.5 text-xs font-medium text-accent animate-fade-in">
+              <ChatsCircle className="h-3.5 w-3.5" weight="duotone" />
+              From session
+              <code className="font-mono">{shortSessionKey(sessionFilter, 9)}</code>
+              <button
+                type="button"
+                onClick={clearSessionFilter}
+                aria-label="Clear session filter"
+                className="flex h-6 w-6 items-center justify-center rounded-full transition-colors hover:bg-accent/15 cursor-pointer"
+              >
+                <X className="h-3 w-3" weight="bold" />
+              </button>
+            </span>
+          )}
           {!isWorkspace && (
             <div className="relative w-full sm:w-64">
               <MagnifyingGlass
@@ -1480,6 +1551,7 @@ export default function MemoriesPage() {
                 <Button
                   variant="outline"
                   onClick={() => {
+                    if (hasSessionFilter) clearSessionFilter();
                     setSelectedCategories([]);
                     setSelectedProjects([]);
                     setSearchInput("");
@@ -1679,23 +1751,31 @@ export default function MemoriesPage() {
                         </td>
 
                         {/* Content */}
-                        <td className="px-4 py-2 w-48 md:flex-1 md:w-auto border-r border-border flex items-center gap-2 min-w-0">
-                          <p className="text-sm text-foreground truncate min-w-0 flex-1">
-                            {memory.content}
-                          </p>
-                          {(() => {
-                            const ts = getTemporalStatus(memory as Memory);
-                            return ts ? (
-                              <span
-                                className={cn(
-                                  "inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0",
-                                  ts.color,
-                                )}
-                              >
-                                {ts.label}
-                              </span>
-                            ) : null;
-                          })()}
+                        <td className="px-4 py-2 w-48 md:flex-1 md:w-auto border-r border-border flex flex-col justify-center gap-1 min-w-0">
+                          <div className="flex w-full min-w-0 items-center gap-2">
+                            <p className="text-sm text-foreground truncate min-w-0 flex-1">
+                              {memory.content}
+                            </p>
+                            {(() => {
+                              const ts = getTemporalStatus(memory as Memory);
+                              return ts ? (
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0",
+                                    ts.color,
+                                  )}
+                                >
+                                  {ts.label}
+                                </span>
+                              ) : null;
+                            })()}
+                          </div>
+                          {!isWorkspace && (
+                            <MemoryOrigin
+                              memory={memory as Memory}
+                              scope={selectedScope}
+                            />
+                          )}
                         </td>
 
                         {/* Source (workspace only) */}
@@ -1966,5 +2046,13 @@ export default function MemoriesPage() {
         />
       )}
     </div>
+  );
+}
+
+export default function MemoriesPage() {
+  return (
+    <Suspense fallback={<TableSkeleton />}>
+      <MemoriesPageContent />
+    </Suspense>
   );
 }
