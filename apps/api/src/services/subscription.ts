@@ -474,6 +474,15 @@ export async function updatePlan(
     .where(eq(subscriptions.workspaceId, workspaceId));
 }
 
+/** Plan, memory count and limit only: what auth and rate limiting need (no usage counts, no billing fields). */
+export async function getPlanUsage(
+  userId: string,
+  workspaceId: string,
+): Promise<{ plan: PlanType; memoryCount: number; memoryLimit: number }> {
+  const sub = await getOrCreateSubscription(userId, workspaceId);
+  return { plan: sub.plan as PlanType, memoryCount: sub.memoryCount, memoryLimit: sub.memoryLimit };
+}
+
 export async function getSubscriptionData(
   userId: string,
   workspaceId?: string,

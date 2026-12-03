@@ -428,6 +428,7 @@ export class MemContextClient {
         project: normalizeProject(request.project) ?? this.defaultProject,
         threshold: request.threshold,
         includeGlobal: request.includeGlobal,
+        rewrite: request.rewrite,
       })}`,
       { method: "GET" },
     );

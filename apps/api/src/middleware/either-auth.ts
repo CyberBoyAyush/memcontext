@@ -3,8 +3,7 @@ import { HTTPException } from "hono/http-exception";
 import { auth } from "../lib/auth.js";
 import { verifyMcpAccessToken } from "../lib/mcp-oauth.js";
 import { validateApiKey } from "./auth.js";
-import { getSubscriptionData } from "../services/subscription.js";
-import { getOrCreateDefaultWorkspace } from "../services/subscription.js";
+import { getOrCreateDefaultWorkspace, getPlanUsage } from "../services/subscription.js";
 import { logger } from "../lib/logger.js";
 
 export interface EitherAuthContext {
@@ -65,7 +64,7 @@ export const eitherAuthMiddleware = createMiddleware<{
     );
 
     if (grant) {
-      const subData = await getSubscriptionData(grant.userId, grant.workspaceId);
+      const subData = await getPlanUsage(grant.userId, grant.workspaceId);
       const duration = Math.round(performance.now() - start);
 
       logger.debug(
@@ -90,7 +89,7 @@ export const eitherAuthMiddleware = createMiddleware<{
   if (session) {
     // Fetch subscription data for session user
     const workspaceId = await getOrCreateDefaultWorkspace(session.user.id);
-    const subData = await getSubscriptionData(session.user.id, workspaceId);
+    const subData = await getPlanUsage(session.user.id, workspaceId);
     const duration = Math.round(performance.now() - start);
 
     logger.debug(

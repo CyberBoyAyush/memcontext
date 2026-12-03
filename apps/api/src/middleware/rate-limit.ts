@@ -4,7 +4,7 @@ import { redis } from "../lib/redis.js";
 import { logger } from "../lib/logger.js";
 import type { PlanType } from "../db/schema.js";
 import type { EitherAuthContext } from "./either-auth.js";
-import { getSubscriptionData } from "../services/subscription.js";
+import { getPlanUsage } from "../services/subscription.js";
 import { requireWorkspaceMember } from "../services/workspace.js";
 
 interface RateLimitConfig {
@@ -180,7 +180,7 @@ async function getEffectiveRateLimitContext(
   }
 
   await requireWorkspaceMember(auth.userId, workspaceId);
-  const subscription = await getSubscriptionData(auth.userId, workspaceId);
+  const subscription = await getPlanUsage(auth.userId, workspaceId);
   return { plan: subscription.plan, workspaceId };
 }
 

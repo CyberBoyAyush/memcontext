@@ -1,17 +1,10 @@
 import { createMiddleware } from "hono/factory";
 import { HTTPException } from "hono/http-exception";
-import { db, apiKeys } from "../db/index.js";
-import {
-  getCachedApiKey,
-  cacheApiKey,
-  invalidateApiKey,
-  type CachedApiKeyData,
-} from "../services/cache.js";
-import { getSubscriptionData } from "../services/subscription.js";
-import { getWorkspaceMembership } from "../services/workspace.js";
+import { db, apiKeys, subscriptions, workspaceMembers } from "../db/index.js";
+import { getPlanUsage } from "../services/subscription.js";
 import { hashApiKey } from "../utils/index.js";
 import { logger } from "../lib/logger.js";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 export interface AuthContext {
   userId: string;
@@ -90,154 +83,64 @@ export async function validateApiKey(
   ip: string,
 ): Promise<AuthContext | null> {
   const keyHash = hashApiKey(key);
-
-  const cached = await getCachedApiKey(keyHash);
-  if (cached) {
-    const [keyRecord] = await db
-      .select({
-        id: apiKeys.id,
-        userId: apiKeys.userId,
-        workspaceId: apiKeys.workspaceId,
-      })
-      .from(apiKeys)
-      .where(eq(apiKeys.keyHash, keyHash))
-      .limit(1);
-
-    if (
-      !keyRecord ||
-      keyRecord.id !== cached.keyId ||
-      keyRecord.userId !== cached.userId ||
-      keyRecord.workspaceId !== cached.workspaceId
-    ) {
-      await invalidateApiKey(keyHash);
-      logger.warn(
-        { keyId: cached.keyId, userId: cached.userId },
-        "api key denied - cached binding is stale",
-      );
-      return null;
-    }
-
-    const membership = await getWorkspaceMembership(
-      cached.userId,
-      cached.workspaceId,
-    );
-    if (!membership) {
-      await invalidateApiKey(keyHash);
-      logger.warn(
-        { userId: cached.userId, workspaceId: cached.workspaceId, keyId: cached.keyId },
-        "api key denied - cached user is not a workspace member",
-      );
-      return null;
-    }
-
-    const subData = await getSubscriptionData(cached.userId, cached.workspaceId);
-    await cacheApiKey(keyHash, {
-      ...cached,
-      plan: subData.plan,
-      memoryCount: subData.memoryCount,
-      memoryLimit: subData.memoryLimit,
-    });
-
-    updateLastUsed(cached.keyId).catch((err) => {
-      logger.error(
-        {
-          keyId: cached.keyId,
-          errorMessage: err instanceof Error ? err.message : String(err),
-        },
-        "failed to update last used",
-      );
-    });
-
-    return {
-      userId: cached.userId,
-      workspaceId: cached.workspaceId,
-      keyId: cached.keyId,
-      keyHash,
-      plan: subData.plan,
-      memoryCount: subData.memoryCount,
-      memoryLimit: subData.memoryLimit,
-    };
-  }
-
   const start = performance.now();
-  const [keyRecord] = await db
+  // One round trip: the key's binding, live workspace membership and the workspace's plan.
+  const [row] = await db
     .select({
       id: apiKeys.id,
       userId: apiKeys.userId,
       workspaceId: apiKeys.workspaceId,
+      member: sql<boolean>`${workspaceMembers.id} IS NOT NULL`,
+      plan: subscriptions.plan,
+      memoryCount: subscriptions.memoryCount,
+      memoryLimit: subscriptions.memoryLimit,
     })
     .from(apiKeys)
+    .leftJoin(
+      workspaceMembers,
+      and(eq(workspaceMembers.userId, apiKeys.userId), eq(workspaceMembers.workspaceId, apiKeys.workspaceId)),
+    )
+    .leftJoin(subscriptions, eq(subscriptions.workspaceId, apiKeys.workspaceId))
     .where(eq(apiKeys.keyHash, keyHash))
     .limit(1);
-
   const duration = Math.round(performance.now() - start);
 
-  if (!keyRecord) {
-    logger.debug(
-      {
-        requestId,
-        ip,
-        duration,
-      },
-      "api key not found in database",
-    );
+  if (!row) {
+    logger.debug({ requestId, ip, duration }, "api key not found in database");
     return null;
   }
-
-  if (!keyRecord.workspaceId) {
-    logger.warn(
-      { userId: keyRecord.userId, keyId: keyRecord.id },
-      "api key denied - missing workspace binding",
-    );
+  if (!row.workspaceId) {
+    logger.warn({ userId: row.userId, keyId: row.id }, "api key denied - missing workspace binding");
     return null;
   }
-
-  const workspaceId = keyRecord.workspaceId;
-
-  const membership = await getWorkspaceMembership(keyRecord.userId, workspaceId);
-  if (!membership) {
+  if (!row.member) {
     logger.warn(
-      { userId: keyRecord.userId, workspaceId, keyId: keyRecord.id },
+      { userId: row.userId, workspaceId: row.workspaceId, keyId: row.id },
       "api key denied - user is not a workspace member",
     );
     return null;
   }
+  const plan =
+    row.plan !== null && row.memoryCount !== null && row.memoryLimit !== null
+      ? { plan: row.plan, memoryCount: row.memoryCount, memoryLimit: row.memoryLimit }
+      : await getPlanUsage(row.userId, row.workspaceId);
 
-  const subData = await getSubscriptionData(keyRecord.userId, workspaceId);
-
-  const authContext: CachedApiKeyData = {
-    userId: keyRecord.userId,
-    workspaceId,
-    keyId: keyRecord.id,
-    plan: subData.plan,
-    memoryCount: subData.memoryCount,
-    memoryLimit: subData.memoryLimit,
-  };
-
-  await cacheApiKey(keyHash, authContext);
-
-  updateLastUsed(keyRecord.id).catch((err) => {
+  updateLastUsed(row.id).catch((err) => {
     logger.error(
-      {
-        keyId: keyRecord.id,
-        errorMessage: err instanceof Error ? err.message : String(err),
-      },
+      { keyId: row.id, errorMessage: err instanceof Error ? err.message : String(err) },
       "failed to update last used",
     );
   });
-
-  logger.debug(
-    {
-      requestId,
-      userId: keyRecord.userId,
-      duration,
-    },
-    "api key validated from database",
-  );
+  logger.debug({ requestId, userId: row.userId, duration }, "api key validated");
 
   return {
-    ...authContext,
+    userId: row.userId,
+    workspaceId: row.workspaceId,
+    keyId: row.id,
     keyHash,
+    plan: plan.plan,
+    memoryCount: plan.memoryCount,
+    memoryLimit: plan.memoryLimit,
   };
 }
 

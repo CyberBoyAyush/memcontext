@@ -24,18 +24,13 @@ import {
   updateMemory,
   listMemories,
 } from "../services/memory.js";
-import {
-  checkMemoryLimit,
-  getSubscriptionData,
-} from "../services/subscription.js";
+import { checkMemoryLimit } from "../services/subscription.js";
 import {
   cacheProfile,
   getCachedProfile,
   invalidateCachedProfile,
-  updateCachedMemoryCount,
 } from "../services/cache.js";
 import { getTimingContext } from "../middleware/request-logger.js";
-import { logger } from "../lib/logger.js";
 import type {
   FeedbackType,
   MemoryCategory,
@@ -78,6 +73,8 @@ const saveMemorySchema = z.object({
   validUntil: z.string().datetime().optional(),
   workspaceId: z.string().uuid().optional(),
   userRequested: z.boolean().optional(),
+  /** "auto" (default): an unclear note is rewritten before embedding; "off": stored and embedded as written (content over 800 characters is still split into atomic facts). */
+  rewrite: z.enum(["auto", "off"]).optional(),
 });
 
 const contextQuerySchema = z.object({
@@ -175,6 +172,8 @@ const searchMemorySchema = z.object({
     .enum(["true", "false"])
     .optional()
     .transform((value) => value === "true"),
+  /** "auto": a fast classifier checks the query and only vague ones (or ones with under 3 matches) are rewritten into variants; "off" (default): searched exactly as written. */
+  rewrite: z.enum(["auto", "off"]).optional(),
   workspaceId: z.string().uuid().optional(),
 });
 
@@ -342,6 +341,7 @@ app.post(
       // An AI agent saving on its own through MCP: only durable knowledge is kept. Saves the user explicitly asked
       // for, and dashboard/SDK saves, are not gated.
       agentWritten: body.source === "mcp" && auth.authType !== "session" && body.userRequested !== true,
+      rewrite: body.rewrite,
     });
 
     if (result.status === "skipped") {
@@ -355,25 +355,6 @@ app.post(
       });
     }
 
-    // Update cache if API key auth and memory count changed
-    if (
-      auth.authType === "api_key" &&
-      auth.keyHash &&
-      (result.status === "saved" || result.status === "extended")
-    ) {
-      try {
-        const sub = await getSubscriptionData(auth.userId, workspaceId);
-        await updateCachedMemoryCount(auth.keyHash, sub.memoryCount);
-      } catch (err) {
-        logger.error(
-          {
-            userId: auth.userId,
-            errorMessage: err instanceof Error ? err.message : String(err),
-          },
-          "failed to update cached memory count",
-        );
-      }
-    }
 
     if (
       result.status === "saved" ||
@@ -424,6 +405,7 @@ app.get(
       timing,
       threshold: query.threshold,
       rerank: true,
+      rewrite: query.rewrite,
       ...(query.includeGlobal && query.project ? { includeUnprojected: true, projectHint: query.project } : {}),
     });
 
@@ -876,20 +858,6 @@ app.post(
       ),
     ]).catch(() => {});
 
-    if (auth.authType === "api_key" && auth.keyHash) {
-      try {
-        const sub = await getSubscriptionData(auth.userId, workspaceId);
-        await updateCachedMemoryCount(auth.keyHash, sub.memoryCount);
-      } catch (err) {
-        logger.error(
-          {
-            userId: auth.userId,
-            errorMessage: err instanceof Error ? err.message : String(err),
-          },
-          "failed to update cached memory count after forget",
-        );
-      }
-    }
 
     return c.json({ success: true, message: "Memory forgotten" });
   },
@@ -1011,20 +979,6 @@ app.delete(
     ]);
     await Promise.all(invalidations).catch(() => {});
 
-    if (auth.authType === "api_key" && auth.keyHash) {
-      try {
-        const sub = await getSubscriptionData(auth.userId, workspaceId);
-        await updateCachedMemoryCount(auth.keyHash, sub.memoryCount);
-      } catch (err) {
-        logger.error(
-          {
-            userId: auth.userId,
-            errorMessage: err instanceof Error ? err.message : String(err),
-          },
-          "failed to update cached memory count after bulk delete",
-        );
-      }
-    }
 
     return c.json({ success: true, deletedCount: result.deletedCount });
   },
@@ -1072,20 +1026,6 @@ app.delete(
       ),
     ]).catch(() => {});
 
-    if (auth.authType === "api_key" && auth.keyHash) {
-      try {
-        const sub = await getSubscriptionData(auth.userId, workspaceId);
-        await updateCachedMemoryCount(auth.keyHash, sub.memoryCount);
-      } catch (err) {
-        logger.error(
-          {
-            userId: auth.userId,
-            errorMessage: err instanceof Error ? err.message : String(err),
-          },
-          "failed to update cached memory count after delete",
-        );
-      }
-    }
 
     return c.json({ success: true });
   },

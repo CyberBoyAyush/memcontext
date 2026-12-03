@@ -40,13 +40,28 @@ function sourceConditions(owner: Owner, scope: string | undefined, project: stri
   );
 }
 
-async function sourceSignature(owner: Owner, scope: string | undefined, project: string) {
+/**
+ * Fingerprint of the source set (ids plus content, category and project, so in-place edits count too), and the
+ * fingerprint of only the sources created up to `builtAt`: equal to the card's stored signature when everything
+ * the card was built from is still there unchanged (only additions since), i.e. the old card is still safe to show.
+ */
+async function sourceSignature(owner: Owner, scope: string | undefined, project: string, builtAt?: Date) {
+  const item = sql`${memories.id}::text || ':' || md5(${memories.content} || '|' || coalesce(${memories.category}, '') || '|' || coalesce(${memories.project}, ''))`;
+  const cutoff = builtAt ?? new Date(0);
   const [row] = await db
-    // Exact fingerprint of the source set: any new, removed, expired or replaced memory changes it.
-    .select({ count: sql<number>`count(*)::int`, digest: sql<string | null>`md5(string_agg(${memories.id}::text, ',' ORDER BY ${memories.id}))` })
+    .select({
+      count: sql<number>`count(*)::int`,
+      digest: sql<string | null>`md5(string_agg(${item}, ',' ORDER BY ${memories.id}))`,
+      oldCount: sql<number>`(count(*) FILTER (WHERE ${memories.createdAt} <= ${cutoff}))::int`,
+      oldDigest: sql<string | null>`md5(string_agg(${item}, ',' ORDER BY ${memories.id}) FILTER (WHERE ${memories.createdAt} <= ${cutoff}))`,
+    })
     .from(memories)
     .where(sourceConditions(owner, scope, project));
-  return { count: row?.count ?? 0, signature: `${row?.count ?? 0}:${row?.digest ?? ""}` };
+  return {
+    count: row?.count ?? 0,
+    signature: `${row?.count ?? 0}:${row?.digest ?? ""}`,
+    unchangedSince: `${row?.oldCount ?? 0}:${row?.oldDigest ?? ""}`,
+  };
 }
 
 async function build(owner: Owner, scope: string | undefined, project: string, signature: string): Promise<ProjectCard | null> {
@@ -76,8 +91,7 @@ async function build(owner: Owner, scope: string | undefined, project: string, s
  */
 export async function getProjectCard(owner: Owner, scope: string | undefined, project: string): Promise<ProjectCard | null> {
   try {
-    const [current, source] = await Promise.all([
-      db
+    const current = await db
         .select()
         .from(projectCards)
         .where(
@@ -89,33 +103,35 @@ export async function getProjectCard(owner: Owner, scope: string | undefined, pr
           ),
         )
         .limit(1)
-        .then((rows) => rows[0]),
-      sourceSignature(owner, scope, project),
-    ]);
+        .then((rows) => rows[0]);
+    const source = await sourceSignature(owner, scope, project, current?.generatedAt);
     const card: ProjectCard | null =
       current && current.content ? { project, bullets: current.content.split("\n").filter(Boolean), updatedAt: current.generatedAt } : null;
     if (source.count < MIN_SOURCE_MEMORIES) return null;
     const fresh = current?.sourceSignature === source.signature;
     if (fresh) return card;
-    // Debounced rebuild: a recent card stays, unless a source of it was removed (then it could repeat a deleted fact).
+    // The old card is safe to show only when everything it was built from is still there unchanged (additions only);
+    // after an edit, deletion or expiry it could repeat a fact that is no longer true.
+    const safeStale = !!current && current.sourceSignature === source.unchangedSince;
     const recentlyBuilt = current && Date.now() - current.generatedAt.getTime() < REFRESH_DEBOUNCE_MS;
-    const prevCount = Number(current?.sourceSignature.split(":")[0] ?? 0);
-    if (recentlyBuilt && source.count > prevCount) return card;
+    if (recentlyBuilt && safeStale) return card;
 
-    const key = JSON.stringify([owner.workspaceId, owner.userId, scope ?? "", project]);
+    // Keyed by the exact source set: a caller whose sources changed never joins a build of an older set.
+    const key = JSON.stringify([owner.workspaceId, owner.userId, scope ?? "", project, source.signature]);
     let pending = building.get(key);
     if (!pending) {
       pending = build(owner, scope, project, source.signature)
         .catch((error: unknown) => {
           logger.warn({ userId: owner.userId, project, errorMessage: error instanceof Error ? error.message : String(error) }, "project card build failed");
-          return card;
+          return null;
         })
         .finally(() => building.delete(key));
       building.set(key, pending);
     }
-    // A stale card is served while the new one builds, unless sources were removed since it was made.
-    if (current && source.count > prevCount) return card;
-    return await Promise.race([pending, new Promise<null>((resolve) => setTimeout(() => resolve(null), FIRST_BUILD_WAIT_MS).unref())]);
+    // A safe stale card is served while the new one builds.
+    if (safeStale) return card;
+    const built = await Promise.race([pending, new Promise<null>((resolve) => setTimeout(() => resolve(null), FIRST_BUILD_WAIT_MS).unref())]);
+    return built ?? (safeStale ? card : null);
   } catch (error) {
     logger.warn({ userId: owner.userId, project, errorMessage: error instanceof Error ? error.message : String(error) }, "project card unavailable");
     return null;

@@ -22,16 +22,18 @@ import {
   memorySources,
 } from "../db/index.js";
 import { normalizeProjectName, normalizeScope } from "../utils/index.js";
+import { startAdaptivePoll } from "../utils/adaptive-poll.js";
 import {
   extractAtomicMemories,
   generateEmbedding,
   generateQueryVariants,
 } from "./embedding.js";
-import { rerankDocuments } from "../lib/openrouter.js";
+import { generateEmbeddings, rerankDocuments } from "../lib/openrouter.js";
 import {
   saveCuratedCompanyMemory,
   saveExtractedDocumentMemory,
   searchMemories,
+  cachedQueryEmbedding,
 } from "./memory.js";
 import { requireWorkspaceMember } from "./workspace.js";
 import {
@@ -59,6 +61,7 @@ const CONTEXT_VAULT_EXTRACTOR_VERSION = "atomic-v1";
 const MAX_DOCUMENT_CHARS = 250_000;
 const DOCUMENT_SEARCH_THRESHOLD = 0.75;
 const CONTEXT_VAULT_POLL_INTERVAL_MS = 2500;
+const CHUNK_EMBEDDING_BATCH = 32;
 // Context Vault document processing can legitimately run for several minutes,
 // so stale-lock recovery should stay conservative to avoid reclaiming active
 // jobs mid-flight.
@@ -1159,25 +1162,35 @@ async function processContextVaultSource(source: MemorySourceRow) {
 
     const persistedChunks: PersistedDocumentChunk[] = [];
 
+    // Chunks kept from an earlier run (same index and text) are reused; the rest are embedded in batches up front
+    // (one request per batch instead of one per chunk).
+    const existingRows = await db
+      .select({
+        id: memorySourceChunks.id,
+        chunkIndex: memorySourceChunks.chunkIndex,
+        content: memorySourceChunks.content,
+        contentHash: memorySourceChunks.contentHash,
+        metadata: memorySourceChunks.metadata,
+      })
+      .from(memorySourceChunks)
+      .where(eq(memorySourceChunks.sourceId, source.id));
+    const existingByIndex = new Map(existingRows.map(({ chunkIndex, ...row }) => [chunkIndex, row]));
+    const toEmbed = blockChunks
+      .map((chunk, index) => ({ index, text: buildContextualContent(title, chunk), hash: hashContent(chunk.text) }))
+      .filter((c) => existingByIndex.get(c.index)?.contentHash !== c.hash);
+    const embeddingByIndex = new Map<number, number[]>();
+    for (let start = 0; start < toEmbed.length; start += CHUNK_EMBEDDING_BATCH) {
+      await assertContextVaultNotCancelled(source.id);
+      const batch = toEmbed.slice(start, start + CHUNK_EMBEDDING_BATCH);
+      const vectors = await generateEmbeddings(batch.map((c) => c.text));
+      batch.forEach((c, i) => embeddingByIndex.set(c.index, vectors[i]));
+    }
+
     for (const [index, chunk] of blockChunks.entries()) {
       await assertContextVaultNotCancelled(source.id);
       const contextualContent = buildContextualContent(title, chunk);
       const chunkHash = hashContent(chunk.text);
-      const [existingChunk] = await db
-        .select({
-          id: memorySourceChunks.id,
-          content: memorySourceChunks.content,
-          contentHash: memorySourceChunks.contentHash,
-          metadata: memorySourceChunks.metadata,
-        })
-        .from(memorySourceChunks)
-        .where(
-          and(
-            eq(memorySourceChunks.sourceId, source.id),
-            eq(memorySourceChunks.chunkIndex, index),
-          ),
-        )
-        .limit(1);
+      const existingChunk = existingByIndex.get(index);
 
       if (existingChunk?.contentHash === chunkHash) {
         persistedChunks.push(existingChunk);
@@ -1194,7 +1207,7 @@ async function processContextVaultSource(source: MemorySourceRow) {
           .where(eq(memorySourceChunks.id, existingChunk.id));
       }
 
-      const embedding = await generateEmbedding(contextualContent);
+      const embedding = embeddingByIndex.get(index) ?? (await generateEmbedding(contextualContent));
       await assertContextVaultNotCancelled(source.id);
       const [persistedChunk] = await db
         .insert(memorySourceChunks)
@@ -1458,12 +1471,14 @@ async function markContextVaultFailure(
   );
 }
 
-async function runContextVaultProcessorWorker() {
+async function runContextVaultProcessorWorker(): Promise<number> {
   contextVaultProcessorActiveCount += 1;
+  let processed = 0;
   try {
     while (true) {
       const source = await claimNextContextVaultSource();
       if (!source) break;
+      processed++;
 
       try {
         await processContextVaultSource(source);
@@ -1474,18 +1489,21 @@ async function runContextVaultProcessorWorker() {
   } finally {
     contextVaultProcessorActiveCount -= 1;
   }
+  return processed;
 }
 
-async function drainPendingContextVaultSources() {
+/** True when it found work (or all workers are busy). */
+async function drainPendingContextVaultSources(): Promise<boolean> {
   const availableSlots =
     CONTEXT_VAULT_PROCESSOR_CONCURRENCY - contextVaultProcessorActiveCount;
-  if (availableSlots <= 0) return;
+  if (availableSlots <= 0) return true;
 
-  await Promise.all(
+  const processed = await Promise.all(
     Array.from({ length: availableSlots }, () =>
       runContextVaultProcessorWorker(),
     ),
   );
+  return processed.some((n) => n > 0);
 }
 
 function scheduleDrainContextVaultSources() {
@@ -1507,11 +1525,19 @@ export function startContextVaultProcessor() {
   if (contextVaultProcessorStarted) return;
 
   contextVaultProcessorStarted = true;
-  const timer = setInterval(() => {
-    scheduleDrainContextVaultSources();
-  }, CONTEXT_VAULT_POLL_INTERVAL_MS);
-  timer.unref();
-  scheduleDrainContextVaultSources();
+  // A worker can spend minutes on one document: the poll only waits briefly, so free slots keep being checked.
+  startAdaptivePoll(
+    "context-vault",
+    async () => {
+      const drain = drainPendingContextVaultSources().catch((error: unknown) => {
+        logger.error({ errorMessage: error instanceof Error ? error.message : String(error) }, "context vault processor loop failed");
+        return false;
+      });
+      return Promise.race([drain, new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 500).unref())]);
+    },
+    CONTEXT_VAULT_POLL_INTERVAL_MS,
+    30_000,
+  );
 }
 
 export async function cancelContextVaultDocument(params: {
@@ -2411,10 +2437,11 @@ export async function searchContextVault(params: SearchContextVaultParams) {
   const scopes = params.scopes
     ?.map((value) => normalizeScope(value))
     .filter((value): value is string => !!value);
-  const chunks =
+  // Documents and memories are independent: searched in parallel (they share one cached query embedding).
+  const chunksPromise =
     params.mode === "memories"
-      ? []
-      : await searchContextVaultChunks({
+      ? Promise.resolve([])
+      : searchContextVaultChunks({
           workspaceId: params.workspaceId,
           vaultId,
           query: params.query,
@@ -2424,22 +2451,24 @@ export async function searchContextVault(params: SearchContextVaultParams) {
           limit: params.limit,
         });
 
-  const memoryRows =
+  const memoriesPromise =
     params.mode === "documents"
-      ? []
-      : (
-          await searchMemories({
-            userId: params.userId,
-            workspaceId: params.workspaceId,
-            vaultId,
-            query: params.query,
-            limit: params.limit,
-            scope,
-            scopes,
-            project: params.project,
-            memoryTypes: ["document", "company"],
-          })
-        ).memories;
+      ? Promise.resolve([])
+      : searchMemories({
+          userId: params.userId,
+          workspaceId: params.workspaceId,
+          vaultId,
+          query: params.query,
+          limit: params.limit,
+          scope,
+          scopes,
+          project: params.project,
+          memoryTypes: ["document", "company"],
+          // Company knowledge is reranked for relevance like personal memory (fused order if the reranker fails).
+          rerank: true,
+        }).then((r) => r.memories);
+  memoriesPromise.catch(() => undefined);
+  const [chunks, memoryRows] = await Promise.all([chunksPromise, memoriesPromise]);
   const memoryEvidenceRows =
     memoryRows.length === 0
       ? []
@@ -2633,8 +2662,6 @@ async function searchContextVaultChunks(params: {
 }) {
   const noProject = params.project === NO_PROJECT_FILTER_VALUE;
   const project = noProject ? undefined : normalizeProjectName(params.project);
-  const queryEmbedding = await generateEmbedding(params.query);
-  const distance = cosineDistance(memorySourceChunks.embedding, queryEmbedding);
   const baseChunkConditions = [
     eq(memorySourceChunks.workspaceId, params.workspaceId),
     eq(memorySourceChunks.vaultId, params.vaultId),
@@ -2650,32 +2677,36 @@ async function searchContextVaultChunks(params: {
     baseChunkConditions.push(eq(memorySourceChunks.project, project));
   }
 
-  const vectorRows = await db
-    .select({
-      id: memorySourceChunks.id,
-      sourceId: memorySourceChunks.sourceId,
-      content: memorySourceChunks.content,
-      contextualContent: memorySourceChunks.contextualContent,
-      sectionPath: memorySourceChunks.sectionPath,
-      scope: memorySourceChunks.scope,
-      project: memorySourceChunks.project,
-      chunkIndex: memorySourceChunks.chunkIndex,
-      createdAt: memorySourceChunks.createdAt,
-      title: memorySources.title,
-      sourceType: memorySources.sourceType,
-      distance,
-    })
-    .from(memorySourceChunks)
-    .innerJoin(memorySources, eq(memorySourceChunks.sourceId, memorySources.id))
-    .where(
-      and(
-        ...baseChunkConditions,
-        eq(memorySources.status, "completed"),
-        lt(distance, DOCUMENT_SEARCH_THRESHOLD),
-      ),
-    )
-    .orderBy(asc(distance))
-    .limit(Math.max(params.limit * 8, 40));
+  const runVectorSearch = async () => {
+    const queryEmbedding = await cachedQueryEmbedding(params.workspaceId, params.query);
+    const distance = cosineDistance(memorySourceChunks.embedding, queryEmbedding);
+    return db
+      .select({
+        id: memorySourceChunks.id,
+        sourceId: memorySourceChunks.sourceId,
+        content: memorySourceChunks.content,
+        contextualContent: memorySourceChunks.contextualContent,
+        sectionPath: memorySourceChunks.sectionPath,
+        scope: memorySourceChunks.scope,
+        project: memorySourceChunks.project,
+        chunkIndex: memorySourceChunks.chunkIndex,
+        createdAt: memorySourceChunks.createdAt,
+        title: memorySources.title,
+        sourceType: memorySources.sourceType,
+        distance,
+      })
+      .from(memorySourceChunks)
+      .innerJoin(memorySources, eq(memorySourceChunks.sourceId, memorySources.id))
+      .where(
+        and(
+          ...baseChunkConditions,
+          eq(memorySources.status, "completed"),
+          lt(distance, DOCUMENT_SEARCH_THRESHOLD),
+        ),
+      )
+      .orderBy(asc(distance))
+      .limit(Math.max(params.limit * 8, 40));
+  };
 
   const runFtsSearch = (queryText: string) => {
     const rank = sql<number>`ts_rank_cd(memory_source_chunks_content_tsv, websearch_to_tsquery('english', ${queryText}))`;
@@ -2750,7 +2781,9 @@ async function searchContextVaultChunks(params: {
       }));
   };
 
-  const originalFtsResults = await runFtsSearch(params.query);
+  const vectorPromise = runVectorSearch();
+  vectorPromise.catch(() => undefined);
+  const [vectorRows, originalFtsResults] = await Promise.all([vectorPromise, runFtsSearch(params.query)]);
   let ftsResultSets = [originalFtsResults];
   let candidates = buildCandidates(ftsResultSets);
 
