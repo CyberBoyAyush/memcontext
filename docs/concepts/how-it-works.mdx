@@ -35,8 +35,25 @@ MemContext returns a status that tells you what happened:
 | `extended`  | The memory added detail to an existing fact |
 | `duplicate` | The same memory already exists              |
 | `accepted`  | A larger note was accepted for extraction   |
+| `skipped`   | Not stored (only a secret, or agent noise)  |
 
 For large notes, use the returned `jobId` to track extraction.
+
+### What Happens On Save
+
+1. **Secrets are removed.** Passwords, API keys, tokens and card numbers never
+   reach storage.
+2. **One quick check.** A fast classifier decides whether the note is clear
+   enough to store as written and whether it is time-bound (for example
+   "meeting tomorrow"), which sets an expiry. For notes an AI agent saves on its
+   own through MCP, the same check also filters out task progress and narration.
+3. **Rewrite only when needed.** Unclear notes are rewritten into a clear,
+   searchable statement. Clear notes are stored exactly as written. Pass
+   `rewrite: "off"` to always store your text as written.
+4. **Duplicates and changes.** A restated fact is recognized as a duplicate; a
+   changed fact replaces the old one and keeps it as history.
+5. **Long notes are split.** Content over 800 characters (350 for AI-agent notes)
+   is split into atomic facts in the background (`accepted`).
 
 ## Search Memories
 

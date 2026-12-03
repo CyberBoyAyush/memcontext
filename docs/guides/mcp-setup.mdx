@@ -116,23 +116,23 @@ Or add this to `~/.claude.json`:
 ```markdown
 # MemContext
 
-At conversation start, ALWAYS call search_memory to load user context - do not skip.
-Before making decisions or assumptions, search_memory to check for past context.
+If the request may depend on the user's preferences, ongoing work or past decisions and no MemContext memory is in your context, call search_memory once with a specific question. If memory was provided, use it first and search only for something it is missing.
+Don't search for work that doesn't depend on the past, and don't repeat a search that came back empty.
 SAVE immediately (do not defer) when any of these happen:
-
-- User shares a preference → save_memory(category: "preference")
+- User shares or changes a preference → save_memory(category: "preference")
 - A technology or architecture decision is made → save_memory(category: "decision")
-- User corrects you or says "remember" → save_memory(category: "fact")
+- User corrects you → save the corrected fact and say what it replaced
+- User says "remember" → save_memory(..., userRequested: true)
 - Important project fact learned → save_memory(category: "fact", project: "<known-project-name>")
-- Significant work completed → save_memory(category: "context")
+- Work left unfinished → save_memory("In progress: <task> — next: <step>", project); when finished: "In progress: done — <what was completed>"
+- Don't save the task itself, progress updates, test results or what you ran: those are skipped (status "skipped"), which is expected; do not retry.
+- Long notes are accepted for background extraction into atomic facts; short notes are saved immediately.
 - MCP tools do not accept scope. Use the REST API or TypeScript SDK when an app needs hard per-user or per-tenant isolation.
-- Use project only when a clear project/app name is already known. Good: "memcontext", "carq". Omit if unsure. Never invent vague names like "123" or "abc".
+- Use project only when a clear project/app name is already known. Good: "memcontext", "carq". Omit if unsure. Never invent vague names like "123" or "abc". Searching with a project also returns user-wide preferences.
 - MCP memories use automatic TTL. Use the REST API, TypeScript SDK, or dashboard when exact expiry is required.
-- After using search results, call memory_feedback to rate memories as helpful/not_helpful/outdated/wrong.
-- If a retrieved memory is wrong or outdated and you know the corrected fact, call update_memory with the corrected content. Feedback alone only changes retrieval ranking; update_memory changes the saved memory.
+- If a retrieved memory is wrong or outdated and you know the corrected fact, call update_memory with the corrected content; use memory_feedback for clearly wrong, outdated or unusually useful results.
 - Use delete_memory only when a memory was saved incorrectly and should be removed entirely.
-- Duplicates are handled automatically - when in doubt, save.
-- Memory persists across all sessions. Use project only for known project-specific context.
+- Duplicates are handled automatically; re-saving a known fact is safe.
 ```
 
 ## Cursor
@@ -200,23 +200,23 @@ These instructions tell your AI assistant how and when to use MemContext. Add th
 ```markdown
 # MemContext
 
-At conversation start, ALWAYS call search_memory to load user context - do not skip.
-Before making decisions or assumptions, search_memory to check for past context.
+If the request may depend on the user's preferences, ongoing work or past decisions and no MemContext memory is in your context, call search_memory once with a specific question. If memory was provided, use it first and search only for something it is missing.
+Don't search for work that doesn't depend on the past, and don't repeat a search that came back empty.
 SAVE immediately (do not defer) when any of these happen:
-
-- User shares a preference → save_memory(category: "preference")
+- User shares or changes a preference → save_memory(category: "preference")
 - A technology or architecture decision is made → save_memory(category: "decision")
-- User corrects you or says "remember" → save_memory(category: "fact")
+- User corrects you → save the corrected fact and say what it replaced
+- User says "remember" → save_memory(..., userRequested: true)
 - Important project fact learned → save_memory(category: "fact", project: "<known-project-name>")
-- Significant work completed → save_memory(category: "context")
+- Work left unfinished → save_memory("In progress: <task> — next: <step>", project); when finished: "In progress: done — <what was completed>"
+- Don't save the task itself, progress updates, test results or what you ran: those are skipped (status "skipped"), which is expected; do not retry.
+- Long notes are accepted for background extraction into atomic facts; short notes are saved immediately.
 - MCP tools do not accept scope. Use the REST API or TypeScript SDK when an app needs hard per-user or per-tenant isolation.
-- Use project only when a clear project/app name is already known. Good: "memcontext", "carq". Omit if unsure. Never invent vague names like "123" or "abc".
+- Use project only when a clear project/app name is already known. Good: "memcontext", "carq". Omit if unsure. Never invent vague names like "123" or "abc". Searching with a project also returns user-wide preferences.
 - MCP memories use automatic TTL. Use the REST API, TypeScript SDK, or dashboard when exact expiry is required.
-- After using search results, call memory_feedback to rate memories as helpful/not_helpful/outdated/wrong.
-- If a retrieved memory is wrong or outdated and you know the corrected fact, call update_memory with the corrected content. Feedback alone only changes retrieval ranking; update_memory changes the saved memory.
+- If a retrieved memory is wrong or outdated and you know the corrected fact, call update_memory with the corrected content; use memory_feedback for clearly wrong, outdated or unusually useful results.
 - Use delete_memory only when a memory was saved incorrectly and should be removed entirely.
-- Duplicates are handled automatically - when in doubt, save.
-- Memory persists across all sessions. Use project only for known project-specific context.
+- Duplicates are handled automatically; re-saving a known fact is safe.
 ```
 
 | Client      | Preferences file                                  |

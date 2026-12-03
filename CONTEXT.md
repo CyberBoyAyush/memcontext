@@ -55,7 +55,7 @@ Upstash Redis      Neon Postgres
 
 **Database:** PostgreSQL with pgvector extension (hosted on Neon Singapore)
 
-**AI Provider:** OpenRouter for embeddings (text-embedding-3-large), content rewriting/extraction/query variants (gemini-2.5-flash), and structured decisions - relationship classification, rewrite-necessity gating, and reranking (typesafe/jev-1.13 via the Decisions API)
+**AI Provider:** OpenRouter for embeddings (text-embedding-3-large), content rewriting, extraction, project cards and optional query variants (anthropic/claude-haiku-5.5, overridable via MEMCONTEXT_LLM_MODEL), and structured decisions - relationship classification, the combined save check (quality gate + rewrite need + expiry), the query clarity check, and reranking (typesafe/jev-1.13 via the Decisions API)
 
 ---
 
