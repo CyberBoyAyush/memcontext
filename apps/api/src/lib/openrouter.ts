@@ -736,10 +736,10 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
     if (typeof response === "string") throw new Error(`Unexpected string response from embeddings API: ${response}`);
     if (response.data.length !== texts.length) throw new Error("embedding response count does not match the request");
     const out = new Map<number, number[]>();
-    response.data.forEach((item, position) => {
-      const index = typeof item.index === "number" ? item.index : position;
+    response.data.forEach((item) => {
+      const index = item.index;
       if (typeof item.embedding === "string") throw new Error("Received base64 encoded embedding, expected float array");
-      if (!Number.isInteger(index) || index < 0 || index >= texts.length || out.has(index) || item.embedding.length !== 1536) {
+      if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= texts.length || out.has(index) || item.embedding.length !== 1536) {
         throw new Error("embedding response does not match the request");
       }
       out.set(index, item.embedding);

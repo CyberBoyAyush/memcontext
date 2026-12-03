@@ -1178,13 +1178,19 @@ async function processContextVaultSource(source: MemorySourceRow) {
     const toEmbed = blockChunks
       .map((chunk, index) => ({ index, text: buildContextualContent(title, chunk), hash: hashContent(chunk.text) }))
       .filter((c) => existingByIndex.get(c.index)?.contentHash !== c.hash);
+    // Embedded one batch at a time as the loop reaches it: chunks of earlier batches are already persisted (and
+    // reused on retry) if a later batch fails.
     const embeddingByIndex = new Map<number, number[]>();
-    for (let start = 0; start < toEmbed.length; start += CHUNK_EMBEDDING_BATCH) {
-      await assertContextVaultNotCancelled(source.id);
-      const batch = toEmbed.slice(start, start + CHUNK_EMBEDDING_BATCH);
-      const vectors = await generateEmbeddings(batch.map((c) => c.text));
-      batch.forEach((c, i) => embeddingByIndex.set(c.index, vectors[i]));
-    }
+    let nextToEmbed = 0;
+    const embeddingFor = async (index: number): Promise<number[] | undefined> => {
+      while (!embeddingByIndex.has(index) && nextToEmbed < toEmbed.length) {
+        const batch = toEmbed.slice(nextToEmbed, nextToEmbed + CHUNK_EMBEDDING_BATCH);
+        nextToEmbed += batch.length;
+        const vectors = await generateEmbeddings(batch.map((c) => c.text));
+        batch.forEach((c, i) => embeddingByIndex.set(c.index, vectors[i]));
+      }
+      return embeddingByIndex.get(index);
+    };
 
     for (const [index, chunk] of blockChunks.entries()) {
       await assertContextVaultNotCancelled(source.id);
@@ -1207,7 +1213,7 @@ async function processContextVaultSource(source: MemorySourceRow) {
           .where(eq(memorySourceChunks.id, existingChunk.id));
       }
 
-      const embedding = embeddingByIndex.get(index) ?? (await generateEmbedding(contextualContent));
+      const embedding = (await embeddingFor(index)) ?? (await generateEmbedding(contextualContent));
       await assertContextVaultNotCancelled(source.id);
       const [persistedChunk] = await db
         .insert(memorySourceChunks)
@@ -2464,8 +2470,6 @@ export async function searchContextVault(params: SearchContextVaultParams) {
           scopes,
           project: params.project,
           memoryTypes: ["document", "company"],
-          // Company knowledge is reranked for relevance like personal memory (fused order if the reranker fails).
-          rerank: true,
         }).then((r) => r.memories);
   memoriesPromise.catch(() => undefined);
   const [chunks, memoryRows] = await Promise.all([chunksPromise, memoriesPromise]);

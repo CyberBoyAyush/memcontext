@@ -45,8 +45,10 @@ function sourceConditions(owner: Owner, scope: string | undefined, project: stri
  * fingerprint of only the sources created up to `builtAt`: equal to the card's stored signature when everything
  * the card was built from is still there unchanged (only additions since), i.e. the old card is still safe to show.
  */
+const sourceItem = sql`${memories.id}::text || ':' || md5(${memories.content} || '|' || coalesce(${memories.category}, '') || '|' || coalesce(${memories.project}, ''))`;
+
 async function sourceSignature(owner: Owner, scope: string | undefined, project: string, builtAt?: Date) {
-  const item = sql`${memories.id}::text || ':' || md5(${memories.content} || '|' || coalesce(${memories.category}, '') || '|' || coalesce(${memories.project}, ''))`;
+  const item = sourceItem;
   const cutoff = builtAt ?? new Date(0);
   const [row] = await db
     .select({
@@ -64,25 +66,51 @@ async function sourceSignature(owner: Owner, scope: string | undefined, project:
   };
 }
 
-async function build(owner: Owner, scope: string | undefined, project: string, signature: string): Promise<ProjectCard | null> {
-  const sources = await db
-    .select({ content: memories.content, category: memories.category, createdAt: memories.createdAt })
-    .from(memories)
-    .where(sourceConditions(owner, scope, project))
-    .orderBy(desc(memories.createdAt))
-    .limit(MAX_SOURCE_MEMORIES);
+/** Count + digest of the current source set (what a card's freshness is checked against). */
+const signatureColumns = {
+  count: sql<number>`count(*)::int`,
+  digest: sql<string | null>`md5(string_agg(${sourceItem}, ',' ORDER BY ${memories.id}))`,
+};
+const signatureOf = (row?: { count: number; digest: string | null }) => `${row?.count ?? 0}:${row?.digest ?? ""}`;
+
+async function build(owner: Owner, scope: string | undefined, project: string): Promise<ProjectCard | null> {
+  // The model input and its signature come from one snapshot, so the stored signature describes exactly the
+  // memories the card summarizes.
+  const { sources, signature, count } = await db.transaction(
+    async (tx) => {
+      const [sig] = await tx.select(signatureColumns).from(memories).where(sourceConditions(owner, scope, project));
+      const rows = await tx
+        .select({ content: memories.content, category: memories.category, createdAt: memories.createdAt })
+        .from(memories)
+        .where(sourceConditions(owner, scope, project))
+        .orderBy(desc(memories.createdAt))
+        .limit(MAX_SOURCE_MEMORIES);
+      return { sources: rows, signature: signatureOf(sig), count: sig?.count ?? 0 };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+  // The project may have dropped below the minimum since the caller checked: no card then.
+  if (count < MIN_SOURCE_MEMORIES) return null;
   const bullets = await generateProjectCard(project, sources);
   const content = bullets.join("\n");
   const now = new Date();
-  // An empty card is stored too, so a project with nothing stable isn't rebuilt on every session.
-  await db
-    .insert(projectCards)
-    .values({ userId: owner.userId, workspaceId: owner.workspaceId, scope: scope ?? "", project, content, sourceSignature: signature, generatedAt: now })
-    .onConflictDoUpdate({
-      target: [projectCards.workspaceId, projectCards.userId, projectCards.scope, projectCards.project],
-      set: { content, sourceSignature: signature, generatedAt: now },
-    });
-  return bullets.length ? { project, bullets, updatedAt: now } : null;
+  // Published only if the sources are still exactly the ones it was built from (checked under a per-card lock):
+  // a build that raced an edit or deletion is discarded instead of overwriting a newer card or repeating a stale fact.
+  const published = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${JSON.stringify(["project_card", owner.workspaceId, owner.userId, scope ?? "", project])}))`);
+    const [row] = await tx.select(signatureColumns).from(memories).where(sourceConditions(owner, scope, project));
+    if (signatureOf(row) !== signature) return false;
+    // An empty card is stored too, so a project with nothing stable isn't rebuilt on every session.
+    await tx
+      .insert(projectCards)
+      .values({ userId: owner.userId, workspaceId: owner.workspaceId, scope: scope ?? "", project, content, sourceSignature: signature, generatedAt: now })
+      .onConflictDoUpdate({
+        target: [projectCards.workspaceId, projectCards.userId, projectCards.scope, projectCards.project],
+        set: { content, sourceSignature: signature, generatedAt: now },
+      });
+    return true;
+  });
+  return published && bullets.length ? { project, bullets, updatedAt: now } : null;
 }
 
 /**
@@ -120,7 +148,7 @@ export async function getProjectCard(owner: Owner, scope: string | undefined, pr
     const key = JSON.stringify([owner.workspaceId, owner.userId, scope ?? "", project, source.signature]);
     let pending = building.get(key);
     if (!pending) {
-      pending = build(owner, scope, project, source.signature)
+      pending = build(owner, scope, project)
         .catch((error: unknown) => {
           logger.warn({ userId: owner.userId, project, errorMessage: error instanceof Error ? error.message : String(error) }, "project card build failed");
           return null;
