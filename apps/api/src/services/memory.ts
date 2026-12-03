@@ -141,6 +141,8 @@ interface MemorySourcePayload {
   sessionId?: string;
   date?: string;
   sourceDate?: string;
+  /** The caller's rewrite choice, applied to every fact split out of the note. */
+  rewrite?: "auto" | "off";
 }
 
 interface AtomicSaveOptions {
@@ -249,6 +251,7 @@ async function saveRedactedMemory(
       memoryType,
       validUntil,
       agentNote: gated,
+      rewrite: params.rewrite,
     });
   }
 
@@ -913,6 +916,7 @@ async function enqueueLongMemorySource(
     content: params.content,
     validUntil: params.validUntil ?? null,
     ...(params.client ? { client: params.client } : {}),
+    ...(params.rewrite ? { rewrite: params.rewrite } : {}),
     ...(params.transcript
       ? {
           mode: "transcript" as const,
@@ -1107,6 +1111,7 @@ async function processMemorySource(memorySource: MemorySourceRow) {
         client: payload.client,
         memoryType: payload.memoryType === "user" ? "member" : (payload.memoryType ?? "member"),
         validUntil: payload.validUntil ?? undefined,
+        rewrite: payload.rewrite,
         vaultId: memorySource.vaultId ?? undefined,
         sourceDate: payload.mode === "transcript" ? (payload.sourceDate ?? payload.date) : undefined,
         ingestSessionId: memorySource.ingestSessionId ?? undefined,
