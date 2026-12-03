@@ -871,8 +871,14 @@ paths:
             minimum: 0
             maximum: 1
           description: |
-            Search strictness. Higher values return broader matches. Use `0.6`
-            as the default unless you have tested a different value.
+            Vector-match cutoff (cosine distance; higher is broader). Usually omit it: every result is
+            reranked for relevance and anything below the relevance bar is dropped.
+        - in: query
+          name: includeGlobal
+          schema:
+            type: boolean
+            default: false
+          description: With `project`, also return user-wide memories (saved without a project), such as preferences.
       responses:
         "200":
           description: Ranked search results.
@@ -914,15 +920,17 @@ paths:
       operationId: getMemoryContext
       description: |
         One call for plugins, hooks and chat apps. Returns the open in-progress note, the user's
-        preferences and the memories relevant to `query`, rendered as a `<memcontext>` block that
-        fits in `maxTokens`. Each line shows its date, the app it came from and what it replaced.
+        preferences and the memories relevant to `query` (reranked; nothing when no memory applies),
+        rendered as a compact `<memcontext>` block that fits in `maxTokens`. Lines show a project
+        label when it differs from `project` and what the memory replaced. `included` lists the ids
+        that fit the budget.
       parameters:
         - in: query
           name: query
           schema:
             type: string
             maxLength: 1000
-          description: The user's message. Omit to get recent memory instead.
+          description: The user's message. Omit at session start (in-progress note and preferences only).
         - in: query
           name: project
           schema:
@@ -940,6 +948,18 @@ paths:
             minimum: 100
             maximum: 4000
             default: 600
+        - in: query
+          name: recent
+          schema:
+            type: boolean
+            default: false
+          description: Without `query`, also list the newest memories.
+        - in: query
+          name: exclude
+          schema:
+            type: string
+            maxLength: 4000
+          description: Comma-separated memory ids already shown this session (up to 100). Ranked results skip them.
       responses:
         "200":
           description: Context block and the structured pieces it was built from.
@@ -2546,6 +2566,28 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SearchMemoryResult"
+        included:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Ids of the memories actually rendered into `text` (the rest did not fit `maxTokens`).
+        card:
+          type: object
+          description: |
+            Session start (no `query`) with a `project`: the project card, a few stable facts built from the
+            project's memories (stack, commands, conventions, decisions, gotchas). Also rendered into `text`.
+          required: [project, bullets, updatedAt]
+          properties:
+            project:
+              type: string
+            bullets:
+              type: array
+              items:
+                type: string
+            updatedAt:
+              type: string
+              format: date-time
     TranscriptMessage:
       type: object
       required: [role, content]

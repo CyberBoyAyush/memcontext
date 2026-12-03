@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { chunkTranscript, isHandoffContent, isValidDay, renderContext, estimateTokens } from "./memory-context.js";
+import { chunkTranscript, isHandoffContent, isHandoffDone, isValidDay, renderContext, estimateTokens } from "./memory-context.js";
 import type { TranscriptMessage } from "@memcontext/types";
 
 const msg = (role: TranscriptMessage["role"], content: string): TranscriptMessage => ({ role, content });
@@ -14,6 +14,15 @@ describe("isHandoffContent", () => {
   it("ignores normal content", () => {
     for (const s of ["User prefers pnpm", "Progress on pagination is good", "The WIP branch is merged"]) {
       assert.equal(isHandoffContent(s), false, s);
+    }
+  });
+});
+
+describe("isHandoffDone", () => {
+  it("recognizes a finished note but not ongoing work", () => {
+    for (const s of ["In progress: done — shipped pagination", "WIP: finished - x", "Handoff: completed"]) assert.equal(isHandoffDone(s), true, s);
+    for (const s of ["In progress: pagination — next: done button", "In progress: doneness check", "Done with it", "WIP: completed migration; next: backfill records"]) {
+      assert.equal(isHandoffDone(s), false, s);
     }
   });
 });
@@ -125,20 +134,30 @@ describe("isValidDay", () => {
 
 describe("renderContext", () => {
   const d = new Date("2026-10-21T10:00:00Z");
-  it("renders dates, client and history, and respects the budget", () => {
-    const lines = Array.from({ length: 40 }, (_, i) => ({ content: `fact number ${i} with some words`, createdAt: d }));
+  it("renders compact lines, reports only the ids that fit, and respects the budget", () => {
+    const lines = Array.from({ length: 40 }, (_, i) => ({ id: `m${i}`, content: `fact number ${i} with some words`, createdAt: d }));
     const r = renderContext(
       [
-        { title: "In progress", lines: [{ content: "In progress: pagination, next add nextCursor", createdAt: d, client: "codex" }] },
-        { title: "Relevant", lines: [{ content: "Wedding on Dec 8", createdAt: d, client: "chatgpt", previous: [{ content: "Wedding on Dec 6", createdAt: new Date("2026-10-07") }] }, ...lines] },
+        { title: "In progress", lines: [{ id: "h", content: "In progress: pagination, next add nextCursor", createdAt: d, client: "codex" }] },
+        { title: "Relevant", lines: [{ id: "w", content: "Wedding on Dec 8", createdAt: d, client: "chatgpt", project: "life", previous: [{ content: "Wedding on Dec 6", createdAt: new Date("2026-10-07") }] }, ...lines] },
       ],
       200,
+      "shop",
     );
     assert.ok(r.tokens <= 200 + 10, `tokens ${r.tokens}`);
-    assert.match(r.text, /## In progress\n- In progress: pagination, next add nextCursor \(2026-10-21, via codex\)/);
-    assert.match(r.text, /Wedding on Dec 8 \(2026-10-21, via chatgpt\) · before: Wedding on Dec 6 \(2026-10-07\)/);
+    assert.match(r.text, /## In progress\n- In progress: pagination, next add nextCursor\n/);
+    assert.match(r.text, /- Wedding on Dec 8 \(project life\) \(was: Wedding on Dec 6\)/);
+    assert.doesNotMatch(r.text, /via |2026-10-21/);
     assert.ok(r.included < 42);
+    assert.equal(r.includedIds.length, r.included);
+    for (const id of r.includedIds) assert.match(r.text, id === "h" ? /pagination/ : id === "w" ? /Wedding/ : new RegExp(`fact number ${id.slice(1)} `));
+    assert.ok(!r.includedIds.includes("m39"));
     assert.equal(estimateTokens("abcd"), 1);
+  });
+
+  it("omits the project label for the current project", () => {
+    const r = renderContext([{ title: "R", lines: [{ content: "Shop deploys to Fly.io", createdAt: d, project: "shop" }] }], 300, "shop");
+    assert.match(r.text, /- Shop deploys to Fly\.io\n/);
   });
 
   it("says when there is nothing yet", () => {
