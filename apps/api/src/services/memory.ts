@@ -11,8 +11,12 @@ import {
   generateEmbedding,
   expandMemory,
   extractAtomicMemories,
+  extractTranscriptMemories,
   generateQueryVariants,
 } from "./embedding.js";
+import { TRANSCRIPT_MAX_MEMORIES, type TranscriptMemory } from "../lib/transcript-extraction.js";
+import { GATE_SKIP_MESSAGE, judgeAgentMemory, type GateVerdict } from "../lib/memory-gate.js";
+import { rerankDocuments, rerankMemories } from "../lib/openrouter.js";
 import {
   classifyWithSimilarMemories,
   type SimilarMemoryForClassification,
@@ -40,6 +44,7 @@ import {
   like,
   ilike,
   inArray,
+  notInArray,
   or,
 } from "drizzle-orm";
 import { cosineDistance } from "drizzle-orm";
@@ -65,12 +70,21 @@ import { withTiming } from "../utils/timing.js";
 
 const SIMILARITY_THRESHOLD = 0.3;
 const SEARCH_THRESHOLD = 0.6;
+// Reranking: how many fused candidates the decision model scores, and the absolute score (0-1) a result needs.
+// Chosen on 23 real prompts judged by 3 models: 0.4 keeps nearly all useful search results and drops ~60% of
+// the junk.
+const RERANK_CANDIDATES = 24;
+const RERANK_BRANCH_DEPTH = 24;
+const MAX_RERANK_CANDIDATES = 24;
+export const MIN_RERANK_RELEVANCE = 0.5;
+const RERANK_SEARCH_THRESHOLD = 0.8;
 const SIMILAR_MEMORIES_LIMIT = 5;
 const NO_PROJECT_FILTER_VALUE = "__memcontext_no_project__";
 const LONG_CONTENT_THRESHOLD = 800;
+const GATED_LONG_CONTENT_THRESHOLD = 350;
 const ESTIMATED_CHARS_PER_MEMORY = 200;
 const MAX_RESERVED_MEMORY_SLOTS = 25;
-const MAX_TRANSCRIPT_CHUNK_SLOTS = 8;
+const MAX_TRANSCRIPT_CHUNK_SLOTS = TRANSCRIPT_MAX_MEMORIES;
 const MEMORY_SOURCE_POLL_INTERVAL_MS = 1500;
 const MEMORY_SOURCE_STALE_AFTER_MS = 60 * 60 * 1000;
 
@@ -94,6 +108,8 @@ interface SaveMemoryParams {
   sourceDate?: string;
   /** Synced chat session the fact was learned from. */
   ingestSessionId?: string;
+  /** Written by an AI agent on its own (MCP save_memory): only durable knowledge is kept. */
+  agentWritten?: boolean;
 }
 
 type SaveMemoryResult =
@@ -115,7 +131,8 @@ interface MemorySourcePayload {
   content: string;
   validUntil?: string | null;
   memoryType?: "member" | "user" | "document" | "company";
-  mode?: "transcript";
+  /** transcript: synced chat; agent_note: a long note an AI agent saved. Both use the strict extractor. */
+  mode?: "transcript" | "agent_note";
   client?: string;
   sessionId?: string;
   date?: string;
@@ -130,6 +147,8 @@ interface AtomicSaveOptions {
   memoryType?: "member" | "user" | "document" | "company";
   skipLimitCheck?: boolean;
   countTowardsUserLimit?: boolean;
+  /** Quality verdict for an agent-written memory, computed alongside the rewrite. */
+  gate?: Promise<GateVerdict>;
 }
 
 interface SearchMemoriesParams {
@@ -146,6 +165,26 @@ interface SearchMemoriesParams {
   project?: string;
   timing?: TimingContext;
   threshold?: number;
+  /**
+   * Rerank the top candidates with the decision model: results below `minRelevance` are dropped and
+   * `relevance` becomes the reranker's absolute score (0-1) instead of a share of the top hit.
+   */
+  rerank?: boolean;
+  minRelevance?: number;
+  /** "applicability" (default): memory-aware rubric with metadata; "direct": the generic document reranker. */
+  rerankModel?: "applicability" | "direct";
+  /** Project the request comes from: a hint for the reranker, never a filter. */
+  projectHint?: string;
+  /** When the reranker fails: keep the fused order (explicit search) or return nothing (automatic recall). */
+  onRerankFailure?: "fused" | "empty";
+  /** LLM query variants when the original query finds fewer than 3 hits (default: only for non-reranked searches). */
+  expandVariants?: boolean;
+  /** Memories to leave out (e.g. already shown in this session), so ranking spends its slots on new ones. */
+  excludeIds?: string[];
+  /** Leave in-progress notes out of the ranking (callers that load the handoff separately). */
+  excludeHandoffs?: boolean;
+  /** With `project`: also match user-wide memories (no project), e.g. preferences that apply everywhere. */
+  includeUnprojected?: boolean;
 }
 
 export async function saveMemory(
@@ -163,9 +202,8 @@ export async function saveMemory(
     };
   }
   const result = await saveRedactedMemory({ ...params, content });
-  return redacted > 0 && result.status !== "limit_exceeded" && result.status !== "skipped"
-    ? { ...result, redacted }
-    : result;
+  // Reported even when the note is then skipped (e.g. by the quality gate): the caller should know a secret was seen.
+  return redacted > 0 && result.status !== "limit_exceeded" ? { ...result, redacted } : result;
 }
 
 async function saveRedactedMemory(
@@ -181,7 +219,12 @@ async function saveRedactedMemory(
   const memoryType =
     params.memoryType === "user" ? "member" : (params.memoryType ?? "member");
 
-  if (content.length > LONG_CONTENT_THRESHOLD) {
+  // Agent-written personal memories pass a quality gate (dashboard, SDK and Context Vault writes don't).
+  const gated = Boolean(params.agentWritten) && memoryType === "member" && !vaultId;
+
+  // Agent notes are split into atomic facts by the strict extractor much earlier than other long content: notes
+  // of a few hundred characters usually mix one durable fact with narration that would otherwise be stored whole.
+  if (content.length > (gated ? GATED_LONG_CONTENT_THRESHOLD : LONG_CONTENT_THRESHOLD)) {
     return enqueueLongMemorySource({
       userId,
       workspaceId,
@@ -194,6 +237,7 @@ async function saveRedactedMemory(
       project,
       memoryType,
       validUntil,
+      agentNote: gated,
     });
   }
 
@@ -212,7 +256,7 @@ async function saveRedactedMemory(
       timing,
       validUntil,
     },
-    { scope, project, workspaceId, vaultId, memoryType },
+    { scope, project, workspaceId, vaultId, memoryType, ...(gated ? { gate: judgeAgentMemory(content) } : {}) },
   );
 }
 
@@ -299,7 +343,7 @@ async function saveAtomicMemory(
   params: SaveMemoryParams,
   options: AtomicSaveOptions,
 ): Promise<SaveMemoryResult> {
-  const { userId, category, source, timing, validUntil } = params;
+  const { userId, source, timing, validUntil } = params;
   const {
     scope,
     project,
@@ -312,12 +356,14 @@ async function saveAtomicMemory(
   // Personal memories (incl. ones extracted from transcripts) never keep secrets.
   // Context Vault document/company memories are left as written.
   let content = params.content;
+  let redactedCount = 0;
   if (memoryType === "member") {
     const redacted = redactSecrets(params.content);
     if (redacted.count > 0 && isOnlySecret(redacted.text)) {
       return { id: "", status: "skipped", message: "Not saved: the content was only a secret.", redacted: redacted.count };
     }
     content = redacted.text;
+    redactedCount = redacted.count;
   }
   const userValidUntil = validUntil ? new Date(validUntil) : undefined;
   // Facts from older conversations are valid from the day they were said, not the import time.
@@ -327,8 +373,16 @@ async function saveAtomicMemory(
       ? new Date(`${sourceDay}T00:00:00Z`)
       : new Date();
 
-  const expandResult = await expandMemory(content, timing);
+  const [expandResult, verdict] = await Promise.all([expandMemory(content, timing), options.gate]);
   const expandedContent = expandResult.expandedContent;
+  if (verdict && !verdict.keep) {
+    logger.info({ userId, project, score: verdict.score }, "agent memory skipped by quality gate");
+    return { id: "", status: "skipped", message: GATE_SKIP_MESSAGE, redacted: redactedCount };
+  }
+  // A new memory the agent saved without a category gets the gate's classification; an update keeps the
+  // existing memory's category unless the caller set one.
+  const category = params.category;
+  const insertCategory = category ?? verdict?.category;
 
   // Auto-TTL: only apply if user/agent did NOT explicitly provide validUntil
   const autoValidUntil =
@@ -346,6 +400,7 @@ async function saveAtomicMemory(
           vaultId,
           memoryType,
           project,
+          acrossProjects: memoryType === "member",
         }),
       )
     : findSimilarMemories(userId, embedding, undefined, scope, {
@@ -353,6 +408,7 @@ async function saveAtomicMemory(
         vaultId,
         memoryType,
         project,
+        acrossProjects: memoryType === "member",
       }));
 
   if (similarMemories.length === 0) {
@@ -383,7 +439,7 @@ async function saveAtomicMemory(
                 memoryType,
                 content,
                 embedding,
-                category,
+                category: insertCategory,
                 project,
                 source,
                 client: params.client ?? null,
@@ -422,7 +478,7 @@ async function saveAtomicMemory(
               memoryType,
               content,
               embedding,
-              category,
+              category: insertCategory,
               project,
               source,
               client: params.client ?? null,
@@ -478,6 +534,18 @@ async function saveAtomicMemory(
     content,
     timing,
   );
+
+  // Across the project boundary a match can be a duplicate or a related memory, never a replacement: a
+  // project-specific fact must not overwrite a user-wide one (or the reverse). A user-wide save is not a duplicate of a
+  // project-only memory either: it must stay visible in every project.
+  const classified =
+    (classification.targetIndex !== undefined ? similarMemories[classification.targetIndex] : undefined) ?? similarMemories[0];
+  if (
+    (classified.project ?? null) !== (project ?? null) &&
+    (classification.action === "update" || (classification.action === "noop" && classified.project))
+  ) {
+    classification.action = "similar";
+  }
 
   if (classification.action === "noop") {
     const targetMemory =
@@ -549,87 +617,58 @@ async function saveAtomicMemory(
   }
 
   if (classification.action === "update") {
-    const newMemoryId = await (timing
-      ? withTiming(timing, "db_update", async () =>
-          db.transaction(async (tx) => {
-            const [newMemory] = await tx
-              .insert(memories)
-              .values({
-                userId,
-                workspaceId,
-                vaultId,
-                scope: scope ?? targetMemory.scope,
-                memoryType,
-                content,
-                embedding,
-                category: category ?? targetMemory.category,
-                project: project ?? targetMemory.project,
-                source,
-                client: params.client ?? null,
-                ingestSessionId: params.ingestSessionId ?? null,
-                supersedesId: targetMemory.id,
-                rootId: targetMemory.rootId ?? targetMemory.id,
-                version: targetMemory.version + 1,
-                validFrom: validFromDate,
-                validUntil: validUntilDate,
-              })
-              .returning({ id: memories.id });
-            await tx
-              .update(memories)
-              .set({ isCurrent: false })
-              .where(
-                and(
-                  eq(memories.id, targetMemory.id),
-                  workspaceId
-                    ? eq(memories.workspaceId, workspaceId)
-                    : isNull(memories.workspaceId),
-                  vaultId ? eq(memories.vaultId, vaultId) : isNull(memories.vaultId),
-                  eq(memories.memoryType, memoryType),
-                  memoryType === "member" ? eq(memories.userId, userId) : undefined,
-                ),
-              );
-            return newMemory.id;
-          }),
-        )
-      : db.transaction(async (tx) => {
-          const [newMemory] = await tx
-            .insert(memories)
-            .values({
-              userId,
-              workspaceId,
-              vaultId,
-              scope: scope ?? targetMemory.scope,
-              memoryType,
-              content,
-              embedding,
-              category: category ?? targetMemory.category,
-              project: project ?? targetMemory.project,
-              source,
-              client: params.client ?? null,
-              ingestSessionId: params.ingestSessionId ?? null,
-              supersedesId: targetMemory.id,
-              rootId: targetMemory.rootId ?? targetMemory.id,
-              version: targetMemory.version + 1,
-              validFrom: validFromDate,
-              validUntil: validUntilDate,
-            })
-            .returning({ id: memories.id });
-          await tx
-            .update(memories)
-            .set({ isCurrent: false })
-            .where(
-              and(
-                eq(memories.id, targetMemory.id),
-                workspaceId
-                  ? eq(memories.workspaceId, workspaceId)
-                  : isNull(memories.workspaceId),
-                vaultId ? eq(memories.vaultId, vaultId) : isNull(memories.vaultId),
-                eq(memories.memoryType, memoryType),
-                memoryType === "member" ? eq(memories.userId, userId) : undefined,
-              ),
-            );
-          return newMemory.id;
-        }));
+    const supersede = () =>
+      db.transaction(async (tx) => {
+        // Claim the target first: if a concurrent save already superseded it, this one must not fork the chain.
+        const claimed = await tx
+          .update(memories)
+          .set({ isCurrent: false })
+          .where(
+            and(
+              eq(memories.id, targetMemory.id),
+              eq(memories.isCurrent, true),
+              workspaceId
+                ? eq(memories.workspaceId, workspaceId)
+                : isNull(memories.workspaceId),
+              vaultId ? eq(memories.vaultId, vaultId) : isNull(memories.vaultId),
+              eq(memories.memoryType, memoryType),
+              memoryType === "member" ? eq(memories.userId, userId) : undefined,
+            ),
+          )
+          .returning({ id: memories.id });
+        if (claimed.length === 0) return null;
+        const [newMemory] = await tx
+          .insert(memories)
+          .values({
+            userId,
+            workspaceId,
+            vaultId,
+            scope: scope ?? targetMemory.scope,
+            memoryType,
+            content,
+            embedding,
+            category: category ?? targetMemory.category,
+            project: project ?? targetMemory.project,
+            source,
+            client: params.client ?? null,
+            ingestSessionId: params.ingestSessionId ?? null,
+            supersedesId: targetMemory.id,
+            rootId: targetMemory.rootId ?? targetMemory.id,
+            version: targetMemory.version + 1,
+            validFrom: validFromDate,
+            validUntil: validUntilDate,
+          })
+          .returning({ id: memories.id });
+        return newMemory.id;
+      });
+    const newMemoryId = await (timing ? withTiming(timing, "db_update", supersede) : supersede());
+    if (!newMemoryId) {
+      return {
+        status: "duplicate",
+        existingId: targetMemory.id,
+        message: "Not saved: this memory was updated by another save at the same time.",
+      };
+    }
 
     logger.info(
       {
@@ -684,7 +723,7 @@ async function saveAtomicMemory(
               memoryType,
               content,
               embedding,
-              category,
+              category: insertCategory,
               project,
               source,
               client: params.client ?? null,
@@ -733,7 +772,7 @@ async function saveAtomicMemory(
             memoryType,
             content,
             embedding,
-            category,
+            category: insertCategory,
             project,
             source,
             client: params.client ?? null,
@@ -835,12 +874,16 @@ async function enqueueLongMemorySource(
     project?: string;
     transcript?: { sessionId: string; date?: string; sourceDate?: string };
     contentHash?: string;
+    /** A long note an AI agent saved: strict extraction (durable knowledge only). */
+    agentNote?: boolean;
   },
 ): Promise<SaveMemoryResult> {
-  // Transcript chunks are mostly chatter; reserving 25 slots per chunk would lock users out.
-  const reservedSlots = params.transcript
-    ? Math.min(MAX_TRANSCRIPT_CHUNK_SLOTS, estimateReservedMemorySlots(params.content))
-    : estimateReservedMemorySlots(params.content);
+  // Transcript chunks are mostly chatter; reserving 25 slots per chunk would lock users out. An agent note is
+  // one save, so it reserves what the strict extractor can return at most, and every extracted fact fits.
+  const reservedSlots =
+    params.agentNote || params.transcript
+      ? Math.min(MAX_TRANSCRIPT_CHUNK_SLOTS, estimateReservedMemorySlots(params.content))
+      : estimateReservedMemorySlots(params.content);
   const payload: MemorySourcePayload = {
     content: params.content,
     validUntil: params.validUntil ?? null,
@@ -852,7 +895,9 @@ async function enqueueLongMemorySource(
           date: params.transcript.date,
           sourceDate: params.transcript.sourceDate,
         }
-      : {}),
+      : params.agentNote
+        ? { mode: "agent_note" as const, date: new Date().toISOString().slice(0, 10) }
+        : {}),
   };
 
   const result = await db.transaction(async (tx) => {
@@ -996,16 +1041,14 @@ async function claimNextPendingMemorySource() {
 
 async function processMemorySource(memorySource: MemorySourceRow) {
   const payload = memorySource.payload as MemorySourcePayload;
-  const extractedMemories = await extractAtomicMemories(
-    payload.content,
-    undefined,
-    payload.mode === "transcript" ? { transcript: true, date: payload.date } : undefined,
-  );
-  // Transcript chunks reserve few slots up front; extra facts are saved only within the plan limit.
-  const candidateMemories = extractedMemories.slice(
-    0,
-    payload.mode === "transcript" ? MAX_RESERVED_MEMORY_SLOTS : memorySource.reservedSlots,
-  );
+  // Transcripts use a strict extractor (durable knowledge only, with a category per memory);
+  // they reserve few slots up front, so extra facts are saved only within the plan limit.
+  const candidateMemories: TranscriptMemory[] =
+    payload.mode === "transcript" || payload.mode === "agent_note"
+      ? await extractTranscriptMemories(payload.content, payload.date, payload.mode === "agent_note" ? "note" : "transcript")
+      : (await extractAtomicMemories(payload.content))
+          .slice(0, memorySource.reservedSlots)
+          .map((content) => ({ content }));
 
   if (candidateMemories.length === 0) {
     await db
@@ -1031,8 +1074,8 @@ async function processMemorySource(memorySource: MemorySourceRow) {
       {
         userId: memorySource.userId,
         workspaceId: memorySource.workspaceId ?? undefined,
-        content: candidate,
-        category: (memorySource.category as MemoryCategory | null) ?? undefined,
+        content: candidate.content,
+        category: (memorySource.category as MemoryCategory | null) ?? candidate.category,
         scope: memorySource.scope ?? undefined,
         project: memorySource.project ?? undefined,
         source: memorySource.source as MemorySource,
@@ -1221,6 +1264,8 @@ export async function findSimilarMemories(
     vaultId?: string;
     memoryType?: "member" | "user" | "document" | "company";
     project?: string;
+    /** Also match across the project boundary: project and user-wide (no project) memories. */
+    acrossProjects?: boolean;
   },
 ): Promise<SimilarMemoryResult[]> {
   const start = performance.now();
@@ -1263,7 +1308,10 @@ export async function findSimilarMemories(
       ? eq(memories.scope, normalizedScope)
       : isNull(memories.scope),
   );
-  if (namespace && "project" in namespace) {
+  if (namespace?.acrossProjects) {
+    // A project save also sees user-wide memories; a user-wide save sees every project.
+    if (namespace.project) conditions.push(or(eq(memories.project, namespace.project), isNull(memories.project))!);
+  } else if (namespace && "project" in namespace) {
     conditions.push(
       namespace.project
         ? eq(memories.project, namespace.project)
@@ -1315,6 +1363,39 @@ export async function findSimilarMemories(
   return results as SimilarMemoryResult[];
 }
 
+/** Multiplier for a memory's rerank score from the user's negative feedback (never a boost: scores are absolute). */
+function feedbackPenalty(fb?: { helpful: number; not_helpful: number; outdated: number; wrong: number }): number {
+  if (!fb) return 1;
+  if (fb.wrong > 0) return 0.3;
+  if (fb.outdated > 0) return 0.5;
+  if (fb.not_helpful > fb.helpful) return 0.7;
+  return 1;
+}
+
+const QUERY_EMBEDDING_CACHE_SIZE = 500;
+const queryEmbeddings = new Map<string, Promise<number[]>>();
+
+/** Query embeddings, cached per workspace in this process (retries and repeated questions skip the model call). */
+function cachedQueryEmbedding(owner: string, query: string, timing?: TimingContext): Promise<number[]> {
+  const key = `${owner}\u0000${query}`;
+  const hit = queryEmbeddings.get(key);
+  if (hit) {
+    queryEmbeddings.delete(key);
+    queryEmbeddings.set(key, hit);
+    return hit;
+  }
+  const pending = generateEmbedding(query, timing);
+  queryEmbeddings.set(key, pending);
+  pending.catch(() => {
+    if (queryEmbeddings.get(key) === pending) queryEmbeddings.delete(key);
+  });
+  if (queryEmbeddings.size > QUERY_EMBEDDING_CACHE_SIZE) {
+    const oldest = queryEmbeddings.keys().next().value;
+    if (oldest !== undefined) queryEmbeddings.delete(oldest);
+  }
+  return pending;
+}
+
 export async function searchMemories(
   params: SearchMemoriesParams,
 ): Promise<SearchMemoryResponse> {
@@ -1326,14 +1407,17 @@ export async function searchMemories(
     .filter((value): value is string => !!value);
   const noProject = params.project === NO_PROJECT_FILTER_VALUE;
   const project = noProject ? undefined : normalizeProjectName(params.project);
-  const threshold = params.threshold ?? SEARCH_THRESHOLD;
+  // A reranked search lets the reranker decide relevance, so the vector stage only needs to be a loose net: long,
+  // noisy prompts often have no memory within the strict distance, and their answers were lost before ranking.
+  // Reranking covers at most MAX_RERANK_CANDIDATES; larger requests keep the fused order (and the strict cutoff).
+  const rerank = Boolean(params.rerank) && limit <= MAX_RERANK_CANDIDATES;
+  const threshold = params.threshold ?? (rerank ? RERANK_SEARCH_THRESHOLD : SEARCH_THRESHOLD);
   const memoryTypes = params.memoryTypes?.length
     ? params.memoryTypes
     : ["member"];
   const activeMemoryCondition = sql`(${memories.validUntil} IS NULL OR ${memories.validUntil} > NOW())`;
-
-  // Step 1: Search the original query first. Variants are only used as fallback.
-  const originalEmbedding = await generateEmbedding(query, timing);
+  // A reranked search scores a deeper pool than it shows; otherwise each branch fetches 2x the display limit.
+  const branchLimit = rerank ? RERANK_BRANCH_DEPTH : Math.max(limit * 2, 10);
 
   const runVectorSearch = async (embedding: number[]) => {
     const distance = cosineDistance(memories.embedding, embedding);
@@ -1369,7 +1453,10 @@ export async function searchMemories(
     );
     if (category) conditions.push(eq(memories.category, category));
     if (noProject) conditions.push(isNull(memories.project));
+    else if (project && params.includeUnprojected) conditions.push(or(eq(memories.project, project), isNull(memories.project))!);
     else if (project) conditions.push(eq(memories.project, project));
+    if (params.excludeHandoffs) conditions.push(sql`${memories.kind} IS DISTINCT FROM 'handoff'`);
+    if (params.excludeIds?.length) conditions.push(notInArray(memories.id, params.excludeIds));
 
     return db
       .select({
@@ -1384,11 +1471,12 @@ export async function searchMemories(
         client: memories.client,
         kind: memories.kind,
         createdAt: memories.createdAt,
+        distance: sql<number>`${distance}`,
       })
       .from(memories)
       .where(and(...conditions))
       .orderBy(asc(distance))
-      .limit(Math.max(limit * 2, 10));
+      .limit(branchLimit);
   };
 
   const runFtsSearch = async (queryText: string) => {
@@ -1424,7 +1512,10 @@ export async function searchMemories(
     );
     if (category) conditions.push(eq(memories.category, category));
     if (noProject) conditions.push(isNull(memories.project));
+    else if (project && params.includeUnprojected) conditions.push(or(eq(memories.project, project), isNull(memories.project))!);
     else if (project) conditions.push(eq(memories.project, project));
+    if (params.excludeHandoffs) conditions.push(sql`${memories.kind} IS DISTINCT FROM 'handoff'`);
+    if (params.excludeIds?.length) conditions.push(notInArray(memories.id, params.excludeIds));
 
     const tsRank = sql<number>`ts_rank(content_tsv, plainto_tsquery('english', ${queryText}))`;
 
@@ -1446,15 +1537,17 @@ export async function searchMemories(
       .from(memories)
       .where(and(...conditions))
       .orderBy(desc(tsRank))
-      .limit(Math.max(limit * 2, 10));
+      .limit(branchLimit);
   };
 
   const searchStart = performance.now();
 
-  const [originalResults, ftsResults] = await Promise.all([
-    runVectorSearch(originalEmbedding),
-    runFtsSearch(query),
-  ]);
+  // Step 1: the original query; variants are only a fallback. Full-text search doesn't need the embedding, so it
+  // runs while the embedding is generated (the no-op catch only avoids an unhandled rejection if that fails first).
+  const ftsPromise = runFtsSearch(query);
+  ftsPromise.catch(() => undefined);
+  const originalEmbedding = await cachedQueryEmbedding(workspaceId ?? userId, query, timing);
+  const [originalResults, ftsResults] = await Promise.all([runVectorSearch(originalEmbedding), ftsPromise]);
 
   let validVariants: string[] = [];
   let variantResults: Array<typeof originalResults> = [];
@@ -1462,6 +1555,8 @@ export async function searchMemories(
   let allResults = [originalResults, ftsResults];
 
   if (
+    // Reranked searches cast a wide vector net instead (measured: same answers, no extra LLM round trip).
+    (params.expandVariants ?? !rerank) &&
     new Set(allResults.flat().map((row) => row.id)).size < Math.min(limit, 3)
   ) {
     const queryVariants = await generateQueryVariants(query, timing);
@@ -1594,12 +1689,60 @@ export async function searchMemories(
     fusedScores.set(id, { ...entry, score: entry.score * multiplier });
   }
 
-  const merged = Array.from(fusedScores.values())
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
+  const excluded = new Set(params.excludeIds ?? []);
+  const ranked = Array.from(fusedScores.values())
+    .filter((entry) => !excluded.has(entry.row.id))
+    .sort((a, b) => b.score - a.score);
+  const topScore = ranked.length > 0 ? ranked[0].score : 0;
+  let merged: Array<{ row: (typeof ranked)[number]["row"]; score: number; relevance: number }> = ranked
+    .slice(0, limit)
+    .map((entry) => ({ ...entry, relevance: topScore > 0 ? Math.round((entry.score / topScore) * 100) / 100 : 0 }));
+  let reranked = false;
+  if (rerank && ranked.length > 0) {
+    const pool = ranked.slice(0, Math.min(Math.max(limit, RERANK_CANDIDATES), MAX_RERANK_CANDIDATES));
+    const score = async (): Promise<number[]> => {
+      if (params.rerankModel === "direct") {
+        const r = await rerankDocuments({ query, documents: pool.map((entry) => entry.row.content), topN: pool.length });
+        const byIndex = new Array<number>(pool.length).fill(0);
+        for (const x of r) byIndex[x.index] = x.relevanceScore;
+        return byIndex;
+      }
+      return rerankMemories({
+        query,
+        project: normalizeProjectName(params.projectHint) ?? project,
+        candidates: pool.map(({ row }) => ({ content: row.content, project: row.project, category: row.category, createdAt: row.createdAt })),
+      });
+    };
+    try {
+      const scores = await (timing ? withTiming(timing, "rerank", score) : score());
+      const minRelevance = params.minRelevance ?? MIN_RERANK_RELEVANCE;
+      merged = pool
+        // The user's own "wrong" / "outdated" / "not helpful" feedback still counts after reranking.
+        .map((entry, index) => ({ ...entry, rerankScore: (scores[index] ?? 0) * feedbackPenalty(feedbackMap.get(entry.row.id)), index }))
+        // Exact scores order and filter (rounding is for display only); the fused order breaks ties.
+        .sort((a, b) => b.rerankScore - a.rerankScore || a.index - b.index)
+        .filter((entry) => entry.rerankScore >= minRelevance)
+        .slice(0, limit)
+        .map(({ index: _index, rerankScore, ...entry }) => ({ ...entry, relevance: Math.round(rerankScore * 100) / 100 }));
+      reranked = true;
+    } catch (error) {
+      logger.warn({ userId, errorMessage: error instanceof Error ? error.message : String(error) }, "memory rerank failed");
+      // Automatic recall injects nothing rather than unranked guesses; explicit search keeps the fused order, minus
+      // matches that only the loose reranker-stage vector net let in.
+      if (params.onRerankFailure === "empty") merged = [];
+      else if (params.threshold === undefined) {
+        const strict = new Set([
+          ...[originalResults, ...variantResults].flat().filter((row) => Number(row.distance) < SEARCH_THRESHOLD).map((row) => row.id),
+          ...[ftsResults, ...ftsVariantResults].flat().map((row) => row.id),
+        ]);
+        const kept = ranked.filter((entry) => strict.has(entry.row.id)).slice(0, limit);
+        const best = kept[0]?.score ?? 0;
+        merged = kept.map((entry) => ({ ...entry, relevance: best > 0 ? Math.round((entry.score / best) * 100) / 100 : 0 }));
+      }
+    }
+  }
 
   const searchDuration = Math.round(performance.now() - searchStart);
-  const topScore = merged.length > 0 ? merged[0].score : 0;
 
   const previousByRoot = await getPreviousVersions(
     merged.map(({ row }) => row),
@@ -1607,14 +1750,14 @@ export async function searchMemories(
   );
 
   const memoriesWithRelevance: MemoryWithRelevance[] = merged.map(
-    ({ row, score }) => ({
+    ({ row, relevance }) => ({
       id: row.id,
       content: row.content,
       category: row.category as MemoryCategory | undefined,
       scope: row.scope ?? undefined,
       project: row.project ?? undefined,
       memoryType: row.memoryType as "user" | "document" | "company",
-      relevance: topScore > 0 ? Math.round((score / topScore) * 100) / 100 : 0,
+      relevance,
       createdAt: row.createdAt,
       ...(row.client ? { client: row.client } : {}),
       ...(row.kind === "handoff" ? { kind: "handoff" as const } : {}),
@@ -1641,6 +1784,7 @@ export async function searchMemories(
       ),
       resultsCount: memoriesWithRelevance.length,
       topScore: topScore > 0 ? Math.round(topScore * 1000) / 1000 : undefined,
+      reranked,
       searchDuration,
     },
     "memory search completed",

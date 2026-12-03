@@ -10,10 +10,13 @@ import type {
 // Sent as MCP server `instructions`. ChatGPT and Codex read the first ~512 chars, so the key rules come first.
 export const SERVER_INSTRUCTIONS =
   "MemContext is the user's memory shared across all their AI apps (ChatGPT, Claude, Codex, Cursor, coding agents). " +
-  "At the start of a conversation, call search_memory with the user's request to load their preferences, ongoing work and past decisions. " +
+  "If no MemContext memory was provided in your context and the request may depend on the user's preferences, ongoing work or past decisions, call search_memory once at the start with the user's request; if memory was provided, use it first and search only for something it is missing. " +
   "Call save_memory when the user shares or CHANGES a preference, decision, plan, date or fact (say what it replaced). " +
   "If work is left unfinished, save 'In progress: <task> — next: <step>' with the project. " +
   "Never save passwords, API keys or card numbers.";
+
+// Entry-point tools stay loaded in hosts that defer MCP tools behind a search step (Claude Code tool search).
+const ALWAYS_LOAD = { "anthropic/alwaysLoad": true };
 
 const saveMemorySchema = {
   content: z
@@ -39,6 +42,13 @@ const saveMemorySchema = {
       "ONLY for project-specific memories when a clear project/app name is already known. " +
         "OMIT if unsure. Examples: 'memcontext', 'carq'. Avoid vague names like '123' or 'abc'. " +
         "Format: lowercase, no spaces.",
+    ),
+  userRequested: z
+    .boolean()
+    .optional()
+    .describe(
+      "true ONLY when the user explicitly asked you to remember or save this ('remember that…', 'save this', 'from now on…'). " +
+        "Leave unset for saves you decide on yourself.",
     ),
 };
 
@@ -67,8 +77,8 @@ const searchMemorySchema = {
     .string()
     .optional()
     .describe(
-      "OMIT to search all projects in MCP memory. " +
-        "ONLY set to filter to a specific known project's memories.",
+      "Current project (lowercase, no spaces). Results are that project's memories plus user-wide ones " +
+        "(preferences); other projects are left out. OMIT when unsure or to search everything.",
     ),
   threshold: z
     .number()
@@ -76,8 +86,8 @@ const searchMemorySchema = {
     .max(1)
     .optional()
     .describe(
-      "Maximum vector distance from 0 to 1. Higher = broader search and more results. " +
-        "Use 0.2-0.4 for strict search, 0.6 by default, and 0.7-0.8 for broader recall.",
+      "Advanced, normally omit: results are already reranked for relevance. " +
+        "Maximum vector distance from 0 to 1 (lower = stricter).",
     ),
 };
 
@@ -108,24 +118,16 @@ type UpdateMemoryInput = z.infer<z.ZodObject<typeof updateMemorySchema>>;
 
 const day = (value: Date | string) => String(value).slice(0, 10);
 
-/** One search hit: content, when/where it was saved, and what it replaced (newest first). */
+/** One search hit, compact: content, project and day (staleness), what it replaced, and the id for updates. */
 export function formatSearchResult(
   m: SearchMemoryResponse["memories"][number],
   index: number,
 ): string {
-  const meta = [m.category, m.project ? `project: ${m.project}` : undefined]
-    .filter(Boolean)
-    .join(", ");
-  const saved = `saved ${day(m.createdAt)}${m.client ? ` via ${m.client}` : ""}`;
+  const meta = [m.project, day(m.createdAt)].filter(Boolean).join(", ");
   const label = m.kind === "handoff" ? "[in progress] " : "";
-  let line = `${index + 1}. [${(m.relevance * 100).toFixed(0)}% match] ${label}${m.content}${
-    meta ? ` (${meta})` : ""
-  } · ${saved} [id: ${m.id}]`;
-  if (m.previous?.length) {
-    line += `\n   before: ${m.previous
-      .map((p) => `"${p.content.length > 120 ? `${p.content.slice(0, 119)}…` : p.content}" (${day(p.createdAt)})`)
-      .join(" ← ")}`;
-  }
+  let line = `${index + 1}. ${label}${m.content} (${meta}) [id: ${m.id}]`;
+  const before = m.previous?.[0];
+  if (before) line += ` (was: "${before.content.length > 100 ? `${before.content.slice(0, 99)}…` : before.content}")`;
   return line;
 }
 
@@ -143,23 +145,21 @@ export function registerTools(server: McpServer, apiClient: ApiClient): void {
     {
       title: "Save Memory",
       description:
-        "You MUST call this tool to persist durable user or project information across sessions — " +
-        "do not rely on any other method to remember things. " +
-        "Save IMMEDIATELY when: " +
-        "(1) User shares a stable preference, like, or dislike. " +
-        "(2) User corrects your approach or tells you how they want things done. " +
-        "(3) A technology, architecture, or design decision is finalized. " +
-        "(4) User says 'remember', 'save this', 'note this', or similar. " +
-        "(5) A durable project fact is learned (stack, structure, naming conventions). " +
-        "(6) A project convention or reusable pattern is established. " +
-        "When the user CHANGES something already decided (a date, plan, tool, budget), save the new value and say what it replaced, e.g. 'Wedding moved to Dec 19 (was Dec 12)'. " +
-        "When the user leaves with work unfinished, save 'In progress: <what> — next: <exact next step>' with the project; it replaces the previous in-progress note so any app can continue. " +
-        "Do not defer or batch saves — save the moment the trigger occurs. " +
-        "Do not save ephemeral task state, one-off debug info, or trivial details with no future value. " +
-        "Long notes may be accepted for background extraction into multiple atomic memories while shorter notes are saved immediately. " +
-        "MCP memories use automatic TTL; use REST/SDK/dashboard for exact expiry. " +
-        "The system handles duplicates and updates automatically — re-saving an already-known fact is safe, the system deduplicates automatically.",
+        "Saves durable user or project knowledge so every AI app can use it later. Save the moment one of these happens (don't batch): " +
+        "(1) the user shares or changes a preference, like or dislike; " +
+        "(2) the user corrects your approach or says how they want things done; " +
+        "(3) a technology, architecture or design decision is final; " +
+        "(4) the user says 'remember', 'save this' or similar; " +
+        "(5) you learn a durable project fact or convention (stack, structure, naming, reusable pattern). " +
+        "When something already decided CHANGES (a date, plan, tool, budget), save the new value and what it replaced, e.g. 'Wedding moved to Dec 19 (was Dec 12)'. " +
+        "When work is left unfinished, save 'In progress: <what> — next: <exact next step>' with the project; it replaces the previous in-progress note. " +
+        "Do NOT save: the current task request or your instructions, what you ran/read/edited, test results, progress updates, " +
+        "briefs for sub-agents, code details readable from the repo, or anything with no value weeks from now (conversations are captured automatically). " +
+        "Re-saving a known fact is safe (duplicates are merged). Longer notes come back 'accepted' and are split into atomic facts in the background. " +
+        "Saves you decide on yourself are kept only if they are durable knowledge; otherwise the result is status 'skipped' with a reason, which is expected: do not retry. " +
+        "When the user explicitly asked you to remember something, set userRequested: true so it bypasses that quality check.",
       inputSchema: z.object(saveMemorySchema),
+      _meta: ALWAYS_LOAD,
     },
     async (args: SaveMemoryInput) => {
       try {
@@ -170,6 +170,7 @@ export function registerTools(server: McpServer, apiClient: ApiClient): void {
             category: args.category,
             project: normalizeProject(args.project),
             source: "mcp",
+            ...(args.userRequested ? { userRequested: true } : {}),
           },
         );
 
@@ -202,8 +203,9 @@ export function registerTools(server: McpServer, apiClient: ApiClient): void {
     {
       title: "Search Memory",
       description:
-        "You MUST call this tool FIRST before your first response in every conversation — do not skip. " +
-        "Search to load user preferences, project context, and past decisions before responding. " +
+        "Searches the user's long-term memory (decisions, preferences, conventions, past and in-progress work). " +
+        "If no MemContext memory block (<memcontext>) is in your context, call it once at the start of a conversation whose request may depend on user preferences, project context or past decisions. " +
+        "If memory was already provided, use it first and search once, with a specific question, only when something you need is missing. " +
         "Also search when: " +
         "(1) You are about to make a meaningful decision — check if a past decision already exists. " +
         "(2) You are about to assume user preferences, tools, stack, or workflow — search instead of assuming. " +
@@ -212,6 +214,7 @@ export function registerTools(server: McpServer, apiClient: ApiClient): void {
         "Prefer searching over assuming — it is faster than making wrong assumptions. " +
         "If no results are found, proceed normally.",
       inputSchema: z.object(searchMemorySchema),
+      _meta: ALWAYS_LOAD,
     },
     async (args: SearchMemoryInput) => {
       try {
@@ -222,6 +225,7 @@ export function registerTools(server: McpServer, apiClient: ApiClient): void {
             limit: args.limit,
             category: args.category,
             project: normalizeProject(args.project),
+            includeGlobal: args.project ? "true" : undefined,
             threshold: args.threshold,
           },
         );
@@ -239,13 +243,13 @@ export function registerTools(server: McpServer, apiClient: ApiClient): void {
 
         const formattedMemories = response.memories
           .map((m, i) => formatSearchResult(m, i))
-          .join("\n\n");
+          .join("\n");
 
         return {
           content: [
             {
               type: "text" as const,
-              text: `Found ${response.found} relevant memories:\n\n${formattedMemories}`,
+              text: `Found ${response.found} relevant memories:\n${formattedMemories}`,
             },
           ],
         };

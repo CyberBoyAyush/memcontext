@@ -215,6 +215,40 @@ export const memories = pgTable(
   ],
 );
 
+export const projectCards = pgTable(
+  "project_cards",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id").notNull(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    scope: text("scope").notNull().default(""),
+    project: text("project").notNull(),
+    content: text("content").notNull(),
+    // "<count>:<newest created_at>" of the source memories; a different value means the card is stale.
+    sourceSignature: text("source_signature").notNull(),
+    generatedAt: timestamp("generated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("project_cards_owner_project_uidx").on(table.workspaceId, table.userId, table.scope, table.project),
+  ],
+);
+
+export const memoryRebuildLog = pgTable(
+  "memory_rebuild_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    runId: text("run_id").notNull(),
+    memoryId: uuid("memory_id").notNull(),
+    // "retired" (marked not current) or "created" (new atomic memory split out of a retired note).
+    action: text("action").notNull(),
+    reason: text("reason"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [index("memory_rebuild_log_run_idx").on(table.runId)],
+);
+
 export const memorySources = pgTable(
   "memory_sources",
   {

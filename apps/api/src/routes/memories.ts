@@ -77,6 +77,7 @@ const saveMemorySchema = z.object({
   client: z.string().trim().max(80).optional(),
   validUntil: z.string().datetime().optional(),
   workspaceId: z.string().uuid().optional(),
+  userRequested: z.boolean().optional(),
 });
 
 const contextQuerySchema = z.object({
@@ -84,6 +85,22 @@ const contextQuerySchema = z.object({
   project: z.string().max(100).optional(),
   scope: z.string().trim().min(1).max(200, "Scope too long").optional(),
   maxTokens: z.coerce.number().int().min(100).max(4000).optional(),
+  recent: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((value) => value === "true"),
+  /** Comma-separated ids already shown this session (max 100). */
+  exclude: z
+    .string()
+    .max(4000)
+    .optional()
+    .transform((value) =>
+      value
+        ?.split(",")
+        .map((id) => id.trim())
+        .filter((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+        .slice(0, 100),
+    ),
   workspaceId: z.string().uuid().optional(),
 });
 
@@ -153,6 +170,11 @@ const searchMemorySchema = z.object({
   scope: z.string().trim().min(1).max(200, "Scope too long").optional(),
   project: z.string().max(100, "Project name too long").optional(),
   threshold: z.coerce.number().min(0).max(1).optional(),
+  /** With `project`: also return user-wide memories (no project); the project then guides ranking. */
+  includeGlobal: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((value) => value === "true"),
   workspaceId: z.string().uuid().optional(),
 });
 
@@ -282,6 +304,9 @@ app.post(
           200,
         );
       }
+      if (handoff.status === "closed") {
+        return c.json({ id: "", status: "updated", kind: "handoff", message: "In-progress note closed (work marked done)." }, 200);
+      }
       return c.json(
         {
           id: handoff.handoff?.id,
@@ -314,6 +339,9 @@ app.post(
       client,
       timing,
       validUntil: body.validUntil,
+      // An AI agent saving on its own through MCP: only durable knowledge is kept. Saves the user explicitly asked
+      // for, and dashboard/SDK saves, are not gated.
+      agentWritten: body.source === "mcp" && auth.authType !== "session" && body.userRequested !== true,
     });
 
     if (result.status === "skipped") {
@@ -395,6 +423,8 @@ app.get(
       project: query.project,
       timing,
       threshold: query.threshold,
+      rerank: true,
+      ...(query.includeGlobal && query.project ? { includeUnprojected: true, projectHint: query.project } : {}),
     });
 
     return c.json(result);
@@ -431,6 +461,8 @@ app.get(
       project: query.project,
       scope: query.scope,
       maxTokens: query.maxTokens,
+      recent: query.recent,
+      exclude: query.exclude,
     });
     return c.json(result);
   },
@@ -504,13 +536,17 @@ app.post(
       final: body.final,
       source,
     });
+    // A generator session another app ran: nothing from it (transcript or handoff) touches memory.
+    const { ignoredAutomated, orphanSegment, ...response } = result;
+    if (ignoredAutomated) return c.json(response, 202);
     if (result.limitExceeded && result.accepted === 0) {
       throw new HTTPException(403, {
         message: "Memory limit exceeded. Upgrade your plan at https://app.memcontext.in/settings",
       });
     }
+    // Only a session whose first segment was accepted may change the handoff.
     const handoff =
-      body.handoff && (body.handoff.content || body.handoff.done)
+      !orphanSegment && body.handoff && (body.handoff.content || body.handoff.done)
         ? await saveHandoffOr403({
             userId: auth.userId,
             workspaceId,
@@ -522,7 +558,7 @@ app.post(
             source,
           })
         : undefined;
-    return c.json({ ...result, ...(handoff ? { handoff } : {}) }, 202);
+    return c.json({ ...response, ...(handoff ? { handoff } : {}) }, 202);
   },
 );
 

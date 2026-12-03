@@ -80,6 +80,11 @@ export interface SaveMemoryRequest {
   /** App that produced the memory, e.g. "claude-code" or "chatgpt". */
   client?: string;
   validUntil?: string;
+  /**
+   * With source "mcp": true when the user explicitly asked to remember this. Agent saves without it pass a
+   * quality gate that keeps only durable knowledge.
+   */
+  userRequested?: boolean;
 }
 
 export interface SaveMemoryResponse {
@@ -103,6 +108,8 @@ export interface SearchMemoryRequest {
   scope?: string;
   project?: string;
   threshold?: number;
+  /** With `project`: also return user-wide memories (no project), such as preferences. */
+  includeGlobal?: boolean;
 }
 
 export interface ListMemoriesRequest {
@@ -245,6 +252,10 @@ export interface MemoryContextRequest {
   scope?: string;
   /** Approximate token budget for `text` (default 600). */
   maxTokens?: number;
+  /** Without `query`: also list the newest memories (off by default). */
+  recent?: boolean;
+  /** Memory ids already shown this session (max 100): ranked results skip them. */
+  exclude?: string[];
 }
 
 export interface MemoryContextResponse {
@@ -254,6 +265,17 @@ export interface MemoryContextResponse {
   handoff: HandoffNote | null;
   preferences: MemoryWithRelevance[];
   memories: MemoryWithRelevance[];
+  /** Ids of the memories actually rendered into `text` (the rest did not fit the token budget). */
+  included?: string[];
+  /** Session start with a project: the project card (stable facts built from the project's memories). */
+  card?: ProjectCard;
+}
+
+export interface ProjectCard {
+  project: string;
+  /** One stable fact per line: stack, commands, conventions, decisions, gotchas. */
+  bullets: string[];
+  updatedAt: Date;
 }
 
 export interface TranscriptMessage {

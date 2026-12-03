@@ -20,15 +20,21 @@ import { redactSecrets, isOnlySecret } from "../lib/redact.js";
 import {
   chunkTranscript,
   DEFAULT_CONTEXT_TOKENS,
+  isHandoffDone,
+  preferProject,
   renderContext,
   type ContextLine,
 } from "../lib/memory-context.js";
 import { detectExportFormat, parseChatGPTExport, parseClaudeExport } from "../lib/import-parsers.js";
 import { normalizeProjectName, normalizeScope } from "../utils/index.js";
 import { logger } from "../lib/logger.js";
+import { getProjectCard } from "./project-card.js";
+import { isAutomatedTranscript } from "../lib/automated-transcript.js";
 
 const HANDOFF_TTL_DAYS = 14;
-const RELEVANT_LIMIT = 8;
+const RELEVANT_LIMIT = 6;
+const PREFERENCE_LIMIT = 4;
+export const CONTEXT_MIN_RELEVANCE = 0.5;
 const MAX_HANDOFF_CHARS = 4000;
 // Caps per request so one big transcript or export cannot flood the shared extraction queue.
 export const MAX_INGEST_CHUNKS = 30;
@@ -133,6 +139,8 @@ export async function setHandoff(
 ): Promise<SetHandoffResponse> {
   const scope = normalizeScope(params.scope);
   const project = normalizeProjectName(params.project);
+  // "In progress: done — …" (what agents are told to save when finished) closes the note instead of opening one.
+  const done = params.done === true || isHandoffDone(params.content ?? "");
   // Serialize writers for this note so concurrent saves cannot fork the chain.
   const lockKey = `handoff:${params.workspaceId}:${params.userId}:${scope ?? ""}:${project ?? ""}`;
   const lockedCurrent = async (tx: Pick<typeof db, "select" | "execute">) => {
@@ -146,7 +154,7 @@ export async function setHandoff(
     return row;
   };
 
-  if (params.done) {
+  if (done) {
     const closed = await db.transaction(async (tx) => {
       const current = await lockedCurrent(tx);
       if (!current) return null;
@@ -155,7 +163,8 @@ export async function setHandoff(
       await tx.update(memories).set({ validUntil: sql`NOW() - INTERVAL '1 second'` }).where(eq(memories.id, current.id));
       return current.id;
     });
-    if (!closed) return { status: "none", handoff: null };
+    // Explicit `done` callers learn there was nothing open; a "done" note simply has nothing left to close.
+    if (!closed) return { status: params.done === true ? "none" : "closed", handoff: null };
     await invalidateCachedProfile(params.userId, params.workspaceId, scope, project).catch(() => {});
     logger.info({ userId: params.userId, project, handoffId: closed }, "handoff closed");
     return { status: "closed", handoff: null };
@@ -221,6 +230,7 @@ export async function setHandoff(
 }
 
 const toLine = (m: MemoryWithRelevance): ContextLine => ({
+  id: m.id,
   content: m.content,
   createdAt: m.createdAt,
   client: m.client,
@@ -230,13 +240,22 @@ const toLine = (m: MemoryWithRelevance): ContextLine => ({
 
 /** Ready-to-inject context: open handoff, preferences, then memories relevant to the query. */
 export async function buildMemoryContext(
-  params: Owner & { query?: string; project?: string; scope?: string; maxTokens?: number },
+  params: Owner & {
+    query?: string;
+    project?: string;
+    scope?: string;
+    maxTokens?: number;
+    /** Session start without a query: also list the newest memories (off by default: low value per token). */
+    recent?: boolean;
+    /** Memory ids the caller already showed this session: ranked results skip them (and only them). */
+    exclude?: string[];
+  },
 ): Promise<MemoryContextResponse> {
   const scope = normalizeScope(params.scope);
   const project = normalizeProjectName(params.project);
   const maxTokens = params.maxTokens ?? DEFAULT_CONTEXT_TOKENS;
 
-  const [handoff, preferenceRows, relevant] = await Promise.all([
+  const [handoff, preferenceRows, relevant, card] = await Promise.all([
     getHandoff({ ...params, scope, project }),
     db
       .select({
@@ -262,19 +281,35 @@ export async function buildMemoryContext(
           sql`(${memories.validUntil} IS NULL OR ${memories.validUntil} > NOW())`,
         ),
       )
-      .orderBy(desc(memories.createdAt))
-      .limit(6),
+      // This project's preferences first, then the newest user-wide ones.
+      .orderBy(...(project ? [sql`(${memories.project} = ${project}) DESC NULLS LAST`] : []), desc(memories.createdAt))
+      .limit(PREFERENCE_LIMIT),
     params.query
       ? searchMemories({
           userId: params.userId,
           workspaceId: params.workspaceId,
           visibleUserId: params.userId,
           query: params.query,
-          // Over-fetch: preferences and handoffs shown in their own sections are removed below.
-          limit: RELEVANT_LIMIT + 6,
+          // Over-fetch: preferences, handoffs and weak other-project hits are removed below.
+          limit: RELEVANT_LIMIT * 3,
           scope,
-        }).then((r) => r.memories)
-      : recentMemories({ ...params, scope }),
+          // The reranker drops unrelated memories (a stricter vector cutoff also dropped most of the useful ones).
+          // Recall uses a lower bar than search_memory, so most useful memories still reach the prompt.
+          rerank: true,
+          minRelevance: CONTEXT_MIN_RELEVANCE,
+          projectHint: project,
+          onRerankFailure: "empty",
+          // On the prompt's critical path: no extra LLM rewrite round for sparse queries, and the handoff is loaded
+          // separately, so neither spends ranking slots.
+          expandVariants: false,
+          excludeHandoffs: true,
+          excludeIds: params.exclude,
+        }).then((r) => preferProject(r.memories, project))
+      : params.recent
+        ? recentMemories({ ...params, scope, project })
+        : Promise.resolve([] as MemoryWithRelevance[]),
+    // Session start in a project: the project's card (stack, commands, conventions, decisions, gotchas).
+    !params.query && project ? getProjectCard(params, scope, project) : Promise.resolve(null),
   ]);
 
   const preferences: MemoryWithRelevance[] = preferenceRows.map((r) => ({
@@ -286,23 +321,41 @@ export async function buildMemoryContext(
     relevance: 1,
     createdAt: r.createdAt,
   }));
-  const shown = new Set([handoff?.id, ...preferences.map((p) => p.id)]);
+  // Callers that report what they showed get every other ranked match (including preferences they never saw);
+  // the rest get the ranked matches minus the preferences listed above.
+  const shown = new Set(params.exclude ? [handoff?.id, ...params.exclude] : [handoff?.id, ...preferences.map((p) => p.id)]);
   const memoriesOut = relevant
     .filter((m) => !shown.has(m.id) && m.kind !== "handoff")
     .slice(0, RELEVANT_LIMIT);
 
   const rendered = renderContext(
     [
-      { title: "In progress", lines: handoff ? [{ content: handoff.content, createdAt: handoff.createdAt, client: handoff.client }] : [] },
+      // Packed in this order: the user's own preferences win the budget over the generated project card.
+      { title: "In progress", lines: handoff ? [{ id: handoff.id, content: handoff.content, createdAt: handoff.createdAt, client: handoff.client }] : [] },
       { title: "About the user", lines: preferences.map(toLine) },
-      { title: params.query ? "Relevant memory" : "Recent memory", lines: memoriesOut.map(toLine) },
+      { title: `Project ${project ?? ""}`.trim(), lines: (card?.bullets ?? []).map((content) => ({ content, createdAt: card!.updatedAt })) },
+      {
+        title: params.query ? "Relevant memory" : "Recent memory",
+        // A ranked preference stays in `memories` (plugins render from it) but is not printed twice in `text`.
+        lines: memoriesOut.filter((m) => !preferences.some((p) => p.id === m.id)).map(toLine),
+      },
     ],
     maxTokens,
+    project,
   );
-  return { text: rendered.text, tokens: rendered.tokens, handoff, preferences, memories: memoriesOut };
+  return {
+    text: rendered.text,
+    tokens: rendered.tokens,
+    handoff,
+    preferences,
+    memories: memoriesOut,
+    included: rendered.includedIds,
+    ...(card ? { card } : {}),
+  };
 }
 
-async function recentMemories(params: Owner & { scope?: string }): Promise<MemoryWithRelevance[]> {
+/** Newest memories; with a project, only that project's and user-wide ones (never another repo's). */
+async function recentMemories(params: Owner & { scope?: string; project?: string }): Promise<MemoryWithRelevance[]> {
   const rows = await db
     .select({
       id: memories.id,
@@ -325,6 +378,7 @@ async function recentMemories(params: Owner & { scope?: string }): Promise<Memor
         or(isNull(memories.category), ne(memories.category, "preference")),
         sql`${memories.kind} IS DISTINCT FROM 'handoff'`,
         params.scope ? eq(memories.scope, params.scope) : isNull(memories.scope),
+        params.project ? or(isNull(memories.project), eq(memories.project, params.project)) : undefined,
         sql`(${memories.validUntil} IS NULL OR ${memories.validUntil} > NOW())`,
       ),
     )
@@ -370,6 +424,23 @@ async function upsertIngestSession(
   return row.id;
 }
 
+/** Whether the base session of "<id>#n" was already accepted (its first segment created the row). */
+async function hasIngestSession(params: Owner & { sessionId: string; scope: string }): Promise<boolean> {
+  const [row] = await db
+    .select({ id: ingestSessions.id })
+    .from(ingestSessions)
+    .where(
+      and(
+        eq(ingestSessions.workspaceId, params.workspaceId),
+        eq(ingestSessions.userId, params.userId),
+        eq(ingestSessions.scope, params.scope),
+        eq(ingestSessions.sessionKey, params.sessionId.replace(/#\d+$/, "")),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
+}
+
 /** Queue a chat transcript for background extraction. Re-sending the same transcript is a no-op. */
 export async function ingestTranscript(
   params: Owner & {
@@ -383,7 +454,17 @@ export async function ingestTranscript(
     source: MemorySource;
     maxChunks?: number;
   },
-): Promise<Omit<IngestTranscriptResponse, "handoff">> {
+): Promise<Omit<IngestTranscriptResponse, "handoff"> & { ignoredAutomated?: true; orphanSegment?: true }> {
+  // Another app's one-shot generator (thread title, commit message…): acknowledged, never stored or extracted,
+  // and its handoff is ignored. Only the first segment ("<id>") holds the session's first prompt.
+  const segment = /#\d+$/.test(params.sessionId);
+  if (!segment && isAutomatedTranscript(params.messages)) {
+    logger.info({ userId: params.userId, client: params.client }, "automated transcript ignored");
+    return { accepted: 0, skipped: 1, jobIds: [], redacted: 0, ignoredAutomated: true };
+  }
+  // A later segment ("<id>#2") whose first segment was never accepted (e.g. an ignored generator, or an id that
+  // merely ends in "#<digits>"): its transcript is processed as usual, but it may not change the handoff.
+  const orphanSegment = segment && !(await hasIngestSession({ ...params, scope: normalizeScope(params.scope) ?? "" }));
   const { chunks, days, redacted } = chunkTranscript(params.messages, { final: params.final ?? true });
   const scope = normalizeScope(params.scope) ?? "";
   const project = normalizeProjectName(params.project) ?? "";
@@ -479,6 +560,7 @@ export async function ingestTranscript(
     redacted,
     ...(deferred ? { deferred } : {}),
     ...(limitExceeded ? { limitExceeded } : {}),
+    ...(orphanSegment ? { orphanSegment: true as const } : {}),
   };
 }
 

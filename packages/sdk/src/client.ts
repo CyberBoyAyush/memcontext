@@ -58,6 +58,7 @@ import type {
   GetHandoffResponse,
   MemoryContextRequest,
   MemoryContextResponse,
+  ProjectCard,
   IngestTranscriptRequest,
   IngestTranscriptResponse,
   ImportConversationsRequest,
@@ -426,6 +427,7 @@ export class MemContextClient {
         scope: normalizeScope(request.scope) ?? this.defaultScope,
         project: normalizeProject(request.project) ?? this.defaultProject,
         threshold: request.threshold,
+        includeGlobal: request.includeGlobal,
       })}`,
       { method: "GET" },
     );
@@ -442,7 +444,8 @@ export class MemContextClient {
     options?: SaveOptions,
   ): Promise<MemoryContextResponse> {
     const response = await this.request<
-      Omit<MemoryContextResponse, "handoff" | "preferences" | "memories"> & {
+      Omit<MemoryContextResponse, "handoff" | "preferences" | "memories" | "card"> & {
+        card?: Omit<ProjectCard, "updatedAt"> & { updatedAt: string };
         handoff: JsonHandoffNote | null;
         preferences: JsonMemoryWithRelevance[];
         memories: JsonMemoryWithRelevance[];
@@ -453,14 +456,18 @@ export class MemContextClient {
         project: normalizeProject(request.project) ?? this.defaultProject,
         scope: normalizeScope(request.scope) ?? this.defaultScope,
         maxTokens: request.maxTokens,
+        recent: request.recent,
+        exclude: request.exclude?.slice(-100),
       })}`,
       { method: "GET", signal: options?.signal },
     );
+    const { card, ...rest } = response;
     return {
-      ...response,
+      ...rest,
       handoff: hydrateHandoff(response.handoff),
       preferences: response.preferences.map(hydrateSearchMemory),
       memories: response.memories.map(hydrateSearchMemory),
+      ...(card ? { card: { ...card, updatedAt: new Date(card.updatedAt) } } : {}),
     };
   }
 
