@@ -271,3 +271,12 @@ Project cards (`services/project-card.ts`, table `project_cards`, migration 0012
 <!-- Added: 2026-12-03 -->
 ## Search Defaults (round 5)
 Reranked searches (REST/MCP `search_memory`, `/context` recall) use the memory reranker with cutoff 0.5, a loose vector distance net of 0.8, a 24-candidate pool and no LLM query variants (`expandVariants` defaults to `!rerank`). Non-reranked callers such as Context Vault keep the 0.6 threshold and query variants. REST search accepts `includeGlobal=true` with `project` (project + user-wide memories, project used as rerank hint); MCP `search_memory` sends it whenever the agent passes a project. Saving into a project dedupes against that project and user-wide memories; a cross-project match can never replace (update) or swallow (noop) a user-wide save. `apps/api/scripts/rebuild-memory-store.ts` is the reversible one-time store cleanup (dry run by default, `--apply`, `--revert <runId>`, logged in `memory_rebuild_log`).
+
+<!-- Added: 2026-12-03 -->
+## Rewrite Control, Combined Save Check and Fast Paths (Dec 2026)
+- Save: one Jev decision request (`precheckMemory` in apps/api/src/lib/openrouter.ts) answers needs-rewrite, temporal class and, for agent saves, the quality gate (GATE_QUESTIONS); the Haiku rewrite runs only for unclear or time-bound notes that pass the gate. REST/SDK `rewrite: "auto" | "off"` (default auto; content over 800 chars is still split).
+- Search: `rewrite` query param. Default "off" for reranked searches: measured on the std suite, the Jev-gated query rewrite added no answers, cut precision (82% -> 64%) and added ~3 s. "auto" runs `queryNeedsRewrite` (Jev) in parallel with the first retrieval and rewrites only vague or sparse queries. /context keeps expandVariants:false. Non-reranked callers keep the sparse-results variant fallback.
+- Auth: API keys are validated with one joined query (api_keys + workspace_members + subscriptions); the Redis key cache is no longer read. Auth/rate limiting use `getPlanUsage` (plan, count, limit only), not `getSubscriptionData`.
+- Context Vault memory search is intentionally NOT reranked (the personal-memory rubric and 0.5 cutoff could drop company facts on broad queries); only document chunks go through the vault reranker.
+- Context Vault: hybrid search runs the document and memory branches in parallel, shares the cached query embedding (`cachedQueryEmbedding`), and document ingest embeds chunks in batches of 32 (`generateEmbeddings`).
+- Workers poll adaptively (utils/adaptive-poll.ts): 1.5 s / 2.5 s while busy, backing off to 30 s idle.

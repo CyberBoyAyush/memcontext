@@ -34,6 +34,7 @@ export async function generateEmbedding(
 export async function expandMemory(
   content: string,
   timing?: TimingContext,
+  options?: Parameters<typeof openrouterExpandMemory>[1],
 ): Promise<ExpandMemoryResult> {
   if (!content || content.trim().length === 0) {
     return {
@@ -45,11 +46,11 @@ export async function expandMemory(
 
   if (timing) {
     return withTiming(timing, "expand_memory", () =>
-      openrouterExpandMemory(content),
+      openrouterExpandMemory(content, options),
     );
   }
 
-  return openrouterExpandMemory(content);
+  return openrouterExpandMemory(content, options);
 }
 
 export async function generateQueryVariants(

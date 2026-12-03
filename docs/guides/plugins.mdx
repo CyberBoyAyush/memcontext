@@ -28,6 +28,12 @@ npx memcontext-plugin status   # check the connection and current project
 
 With the [MCP server](/guides/mcp-setup) alone, the model has to decide to search memory, and it often doesn't. Plugins use each app's lifecycle hooks to put the right memory in context before the first token, and they keep the MCP tools for explicit saves and searches.
 
+## What the agent sees
+
+- **At session start:** the open "In progress" note, your preferences (this project's first) and the **project card**, a few stable facts about the repo (stack, commands, conventions, decisions, gotchas) built from its memories and kept up to date automatically.
+- **On each prompt:** at most 3 memories relevant to that message, within a small token budget, and never one already shown in the session. Nothing is added when no memory applies, and short acknowledgements like "ok" or "yes do it" skip the lookup.
+- **Saving:** finished turns are captured in the background and only durable facts are kept. Notes the agent saves on its own pass a quality check, so progress logs and test results don't pile up.
+
 | | Plugin | MCP only |
 |---|---|---|
 | Memory at the start of every session | Yes | Only if the model searches |
@@ -131,7 +137,7 @@ npx memcontext-plugin logout
   "recallOnPrompt": true,
   "capture": true,
   "startTokens": 900,
-  "promptTokens": 450,
+  "promptTokens": 300,
   "project": ""
 }
 ```

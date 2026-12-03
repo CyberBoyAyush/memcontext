@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { RelationshipClassification } from "@memcontext/types";
 import { escapeForPrompt } from "../utils/app-error.js";
 import { logger } from "./logger.js";
-import { decide, type DecisionQuestion } from "./decisions.js";
+import { decide, type DecisionAnswers, type DecisionQuestion } from "./decisions.js";
 import {
   buildTranscriptExtractionMessages,
   parseTranscriptMemories,
@@ -336,66 +336,81 @@ const expandMemorySchema = z.object({
   ]),
 });
 
+export const REWRITE_QUESTIONS = {
+  needsRewrite: {
+    type: "noul",
+    instructions:
+      "This memory note is vague, uses unclear pronouns or references, contains filler or casual language, or is missing context needed to stand alone as a searchable fact, so it should be rewritten before being saved.",
+    criteria: {
+      true: "The note is casual, ambiguous, missing subject or context, or uses filler words - rewriting would meaningfully improve clarity and searchability.",
+      false: "The note is already a clear, self-contained, keyword-rich statement with enough context - rewriting would change little.",
+    },
+  },
+  temporalCategory: {
+    type: "choice",
+    instructions:
+      "Classify the temporal nature of this memory. When in doubt, ALWAYS choose permanent - keeping a memory too long is far better than losing it early. Only choose a temporal category when the content contains explicit time-sensitive language.",
+    criteria: {
+      permanent:
+        "Stable facts, preferences, decisions, identity - won't change unless explicitly updated. E.g. 'User prefers TypeScript', 'Chose PostgreSQL for database'.",
+      short_term:
+        "Explicitly time-bound events valid for a few days. E.g. 'Meeting tomorrow at 3pm', 'Deploy scheduled for tonight'.",
+      medium_term:
+        "Explicitly current, changing observations over weeks to a month. E.g. 'LinkedIn favors long posts right now', 'Testing carousels this month'.",
+      long_term:
+        "Explicitly time-bounded plans or goals over months. E.g. 'Q2 goal is 10K users', 'Migration planned for summer'.",
+    },
+  },
+} satisfies Record<string, DecisionQuestion>;
+
+/** What the rewrite check decided: rewrite or not, and how long the memory stays valid. */
+export interface MemoryPrecheck {
+  needsRewrite: boolean;
+  temporal: TemporalCategory;
+}
+
 /**
- * Shortcut for memories that are already clear AND permanent. Anything the
- * decision model sees as possibly time-sensitive returns null so the full
- * LLM path decides the TTL, keeping expiry behavior unchanged.
+ * One decision request for everything a save needs to know up front: whether the note needs a rewrite and its
+ * temporal class, plus any extra questions (the agent-save quality gate). Null when the decision model is
+ * unavailable (callers then fall back to the full rewrite path and fail the gate open).
  */
-async function classifyIfAlreadyClear(
+export async function precheckMemory<T extends Record<string, DecisionQuestion>>(
   content: string,
-): Promise<ExpandMemoryResult | null> {
+  extra?: T,
+): Promise<{ precheck: MemoryPrecheck; extra: DecisionAnswers<T> } | null> {
   try {
-    const { answers } = await decide(
-      { content },
-      {
-        needsRewrite: {
-          type: "noul",
-          instructions:
-            "This memory note is vague, uses unclear pronouns or references, contains filler or casual language, or is missing context needed to stand alone as a searchable fact, so it should be rewritten before being saved.",
-          criteria: {
-            true: "The note is casual, ambiguous, missing subject or context, or uses filler words - rewriting would meaningfully improve clarity and searchability.",
-            false: "The note is already a clear, self-contained, keyword-rich statement with enough context - rewriting would change little.",
-          },
-        },
-        temporalCategory: {
-          type: "choice",
-          instructions:
-            "Classify the temporal nature of this memory. When in doubt, ALWAYS choose permanent - keeping a memory too long is far better than losing it early. Only choose a temporal category when the content contains explicit time-sensitive language.",
-          criteria: {
-            permanent:
-              "Stable facts, preferences, decisions, identity - won't change unless explicitly updated. E.g. 'User prefers TypeScript', 'Chose PostgreSQL for database'.",
-            short_term:
-              "Explicitly time-bound events valid for a few days. E.g. 'Meeting tomorrow at 3pm', 'Deploy scheduled for tonight'.",
-            medium_term:
-              "Explicitly current, changing observations over weeks to a month. E.g. 'LinkedIn favors long posts right now', 'Testing carousels this month'.",
-            long_term:
-              "Explicitly time-bounded plans or goals over months. E.g. 'Q2 goal is 10K users', 'Migration planned for summer'.",
-          },
-        },
-      },
-      // Short timeout: on failure the save still proceeds via the full rewrite.
-      { operation: "memory_rewrite_gate", timeoutMs: 5_000 },
-    );
-
-    if (answers.needsRewrite.noul > 0.5) return null;
-    if (answers.temporalCategory.choice !== "permanent") return null;
-
+    const { answers } = await decide({ note: content }, { ...REWRITE_QUESTIONS, ...(extra ?? {}) }, {
+      operation: "memory_precheck",
+      timeoutMs: 5_000,
+    });
+    const temporal = answers.temporalCategory.choice as TemporalCategory;
     return {
-      expandedContent: content,
-      temporalCategory: "permanent",
-      suggestedTtlDays: TEMPORAL_TTL_DAYS.permanent,
+      precheck: {
+        needsRewrite: answers.needsRewrite.noul > 0.5,
+        temporal: temporal in TEMPORAL_TTL_DAYS ? temporal : "permanent",
+      },
+      extra: answers as unknown as DecisionAnswers<T>,
     };
   } catch {
-    // Gate unavailable: fall through to the full rewrite path.
     return null;
   }
 }
 
 export async function expandMemory(
   content: string,
+  options: { precheck?: MemoryPrecheck | null; rewrite?: "auto" | "off" } = {},
 ): Promise<ExpandMemoryResult> {
-  const alreadyClear = await classifyIfAlreadyClear(content);
-  if (alreadyClear) return alreadyClear;
+  // A precheck the caller already ran (one combined decision request); otherwise ask now.
+  const precheck =
+    options.precheck !== undefined ? options.precheck : (await precheckMemory(content))?.precheck ?? null;
+  if (precheck && !precheck.needsRewrite && precheck.temporal === "permanent") {
+    return { expandedContent: content, temporalCategory: "permanent", suggestedTtlDays: null };
+  }
+  // Rewrites turned off: store the note as written, with the checked expiry (permanent when unknown).
+  if (options.rewrite === "off") {
+    const temporal = precheck?.temporal ?? "permanent";
+    return { expandedContent: content, temporalCategory: temporal, suggestedTtlDays: TEMPORAL_TTL_DAYS[temporal] };
+  }
 
   const start = performance.now();
 
@@ -680,6 +695,60 @@ export async function extractTranscriptMemories(
 const queryVariantsSchema = z.object({
   variants: z.array(z.string()).length(3),
 });
+
+/**
+ * Is this search query too vague, noisy or underspecified to match well as written? One fast decision request;
+ * false when the decision model is unavailable (the query is then searched as written).
+ */
+export async function queryNeedsRewrite(query: string): Promise<boolean> {
+  try {
+    const { answers } = await decide(
+      { query },
+      {
+        vague: {
+          type: "noul",
+          instructions:
+            "A developer's AI agent will search the developer's long-term memory with the query in state. Would rephrasing it into clear, specific questions find the right memory noticeably better than searching it as written?",
+          criteria: {
+            true: "The query is vague, underspecified, mostly a URL or pasted noise, uses unresolved references (this, that, it, same thing), is in mixed or informal language, or bundles several unrelated asks.",
+            false: "The query already names what it is looking for with specific terms; rephrasing would change little or could lose exact terms.",
+          },
+        },
+      },
+      { operation: "query_rewrite_gate", timeoutMs: 3_000 },
+    );
+    return answers.vague.noul > 0.5;
+  } catch {
+    return false;
+  }
+}
+
+/** Embeddings for several texts in one request (same model and dimensions as generateEmbedding). */
+export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
+  if (texts.length === 0) return [];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await getOpenRouterSdk().embeddings.generate(
+      { model: EMBEDDING_MODEL, input: texts, dimensions: 1536 },
+      { signal: controller.signal, headers: APP_HEADERS },
+    );
+    if (typeof response === "string") throw new Error(`Unexpected string response from embeddings API: ${response}`);
+    if (response.data.length !== texts.length) throw new Error("embedding response count does not match the request");
+    const out = new Map<number, number[]>();
+    response.data.forEach((item) => {
+      const index = item.index;
+      if (typeof item.embedding === "string") throw new Error("Received base64 encoded embedding, expected float array");
+      if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= texts.length || out.has(index) || item.embedding.length !== 1536) {
+        throw new Error("embedding response does not match the request");
+      }
+      out.set(index, item.embedding);
+    });
+    return texts.map((_, i) => out.get(i)!);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 export async function generateQueryVariants(query: string): Promise<string[]> {
   const start = performance.now();

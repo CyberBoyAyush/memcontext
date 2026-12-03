@@ -85,6 +85,8 @@ export interface SaveMemoryRequest {
    * quality gate that keeps only durable knowledge.
    */
   userRequested?: boolean;
+  /** "auto" (default): an unclear note is rewritten before embedding; "off": stored and embedded as written (content over 800 characters is still split into atomic facts). */
+  rewrite?: "auto" | "off";
 }
 
 export interface SaveMemoryResponse {
@@ -110,6 +112,8 @@ export interface SearchMemoryRequest {
   threshold?: number;
   /** With `project`: also return user-wide memories (no project), such as preferences. */
   includeGlobal?: boolean;
+  /** "auto": a fast classifier checks the query and only vague ones (or ones with under 3 matches) are rewritten into variants; "off" (default): searched exactly as written. */
+  rewrite?: "auto" | "off";
 }
 
 export interface ListMemoriesRequest {

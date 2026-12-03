@@ -15,8 +15,8 @@ import {
   generateQueryVariants,
 } from "./embedding.js";
 import { TRANSCRIPT_MAX_MEMORIES, type TranscriptMemory } from "../lib/transcript-extraction.js";
-import { GATE_SKIP_MESSAGE, judgeAgentMemory, type GateVerdict } from "../lib/memory-gate.js";
-import { rerankDocuments, rerankMemories } from "../lib/openrouter.js";
+import { GATE_QUESTIONS, GATE_SKIP_MESSAGE, verdictFrom, type GateVerdict } from "../lib/memory-gate.js";
+import { precheckMemory, queryNeedsRewrite, rerankDocuments, rerankMemories } from "../lib/openrouter.js";
 import {
   classifyWithSimilarMemories,
   type SimilarMemoryForClassification,
@@ -66,6 +66,7 @@ import type {
   SearchMemoryResponse,
 } from "@memcontext/types";
 import type { TimingContext } from "../utils/timing.js";
+import { startAdaptivePoll } from "../utils/adaptive-poll.js";
 import { withTiming } from "../utils/timing.js";
 
 const SIMILARITY_THRESHOLD = 0.3;
@@ -86,6 +87,7 @@ const ESTIMATED_CHARS_PER_MEMORY = 200;
 const MAX_RESERVED_MEMORY_SLOTS = 25;
 const MAX_TRANSCRIPT_CHUNK_SLOTS = TRANSCRIPT_MAX_MEMORIES;
 const MEMORY_SOURCE_POLL_INTERVAL_MS = 1500;
+const MAX_IDLE_POLL_INTERVAL_MS = 30_000;
 const MEMORY_SOURCE_STALE_AFTER_MS = 60 * 60 * 1000;
 
 let memorySourceProcessorStarted = false;
@@ -110,6 +112,8 @@ interface SaveMemoryParams {
   ingestSessionId?: string;
   /** Written by an AI agent on its own (MCP save_memory): only durable knowledge is kept. */
   agentWritten?: boolean;
+  /** "auto" (default): an unclear note is rewritten before embedding; "off": always stored and embedded as written. */
+  rewrite?: "auto" | "off";
 }
 
 type SaveMemoryResult =
@@ -137,6 +141,8 @@ interface MemorySourcePayload {
   sessionId?: string;
   date?: string;
   sourceDate?: string;
+  /** The caller's rewrite choice, applied to every fact split out of the note. */
+  rewrite?: "auto" | "off";
 }
 
 interface AtomicSaveOptions {
@@ -147,8 +153,8 @@ interface AtomicSaveOptions {
   memoryType?: "member" | "user" | "document" | "company";
   skipLimitCheck?: boolean;
   countTowardsUserLimit?: boolean;
-  /** Quality verdict for an agent-written memory, computed alongside the rewrite. */
-  gate?: Promise<GateVerdict>;
+  /** Agent-written memory: the quality gate runs in the same decision request as the rewrite check. */
+  gated?: boolean;
 }
 
 interface SearchMemoriesParams {
@@ -177,8 +183,15 @@ interface SearchMemoriesParams {
   projectHint?: string;
   /** When the reranker fails: keep the fused order (explicit search) or return nothing (automatic recall). */
   onRerankFailure?: "fused" | "empty";
-  /** LLM query variants when the original query finds fewer than 3 hits (default: only for non-reranked searches). */
+  /** Force LLM query variants on or off (automatic recall turns them off). Otherwise `rewrite` decides. */
   expandVariants?: boolean;
+  /**
+   * "auto": the query is rewritten into variants only when it needs it - a fast decision model judges it vague
+   * (checked in parallel with the first retrieval), or it finds fewer than 3 matches. "off": never rewritten.
+   * Default: "off" for reranked searches (measured: rewrites added no answers, cost precision and ~3 s), while
+   * non-reranked searches keep the sparse-results fallback.
+   */
+  rewrite?: "auto" | "off";
   /** Memories to leave out (e.g. already shown in this session), so ranking spends its slots on new ones. */
   excludeIds?: string[];
   /** Leave in-progress notes out of the ranking (callers that load the handoff separately). */
@@ -238,6 +251,7 @@ async function saveRedactedMemory(
       memoryType,
       validUntil,
       agentNote: gated,
+      rewrite: params.rewrite,
     });
   }
 
@@ -255,8 +269,9 @@ async function saveRedactedMemory(
       memoryType,
       timing,
       validUntil,
+      rewrite: params.rewrite,
     },
-    { scope, project, workspaceId, vaultId, memoryType, ...(gated ? { gate: judgeAgentMemory(content) } : {}) },
+    { scope, project, workspaceId, vaultId, memoryType, gated },
   );
 }
 
@@ -373,12 +388,25 @@ async function saveAtomicMemory(
       ? new Date(`${sourceDay}T00:00:00Z`)
       : new Date();
 
-  const [expandResult, verdict] = await Promise.all([expandMemory(content, timing), options.gate]);
-  const expandedContent = expandResult.expandedContent;
+  // One decision request answers the quality gate (agent saves), "needs a rewrite?" and the expiry class; the
+  // rewrite model only runs for unclear or time-bound notes that pass the gate.
+  const checked = await (timing
+    ? withTiming(timing, "precheck", () => precheckMemory(content, options.gated ? GATE_QUESTIONS : undefined))
+    : precheckMemory(content, options.gated ? GATE_QUESTIONS : undefined));
+  let verdict: GateVerdict | undefined;
+  if (options.gated) {
+    if (checked) verdict = verdictFrom(checked.extra as Parameters<typeof verdictFrom>[0]);
+    else {
+      logger.warn({ userId, project }, "agent memory gate unavailable, keeping");
+      verdict = { keep: true };
+    }
+  }
   if (verdict && !verdict.keep) {
     logger.info({ userId, project, score: verdict.score }, "agent memory skipped by quality gate");
     return { id: "", status: "skipped", message: GATE_SKIP_MESSAGE, redacted: redactedCount };
   }
+  const expandResult = await expandMemory(content, timing, { precheck: checked?.precheck ?? null, rewrite: params.rewrite });
+  const expandedContent = expandResult.expandedContent;
   // A new memory the agent saved without a category gets the gate's classification; an update keeps the
   // existing memory's category unless the caller set one.
   const category = params.category;
@@ -888,6 +916,7 @@ async function enqueueLongMemorySource(
     content: params.content,
     validUntil: params.validUntil ?? null,
     ...(params.client ? { client: params.client } : {}),
+    ...(params.rewrite ? { rewrite: params.rewrite } : {}),
     ...(params.transcript
       ? {
           mode: "transcript" as const,
@@ -1082,6 +1111,7 @@ async function processMemorySource(memorySource: MemorySourceRow) {
         client: payload.client,
         memoryType: payload.memoryType === "user" ? "member" : (payload.memoryType ?? "member"),
         validUntil: payload.validUntil ?? undefined,
+        rewrite: payload.rewrite,
         vaultId: memorySource.vaultId ?? undefined,
         sourceDate: payload.mode === "transcript" ? (payload.sourceDate ?? payload.date) : undefined,
         ingestSessionId: memorySource.ingestSessionId ?? undefined,
@@ -1158,12 +1188,14 @@ async function processMemorySource(memorySource: MemorySourceRow) {
   }
 }
 
-async function drainPendingMemorySources() {
+/** Processes pending jobs until none are left. True when it found work (or another drain is already running). */
+async function drainPendingMemorySources(): Promise<boolean> {
   if (memorySourceProcessorRunning) {
-    return;
+    return true;
   }
 
   memorySourceProcessorRunning = true;
+  let processed = 0;
 
   try {
     let emptyClaims = 0;
@@ -1178,6 +1210,7 @@ async function drainPendingMemorySources() {
       }
 
       emptyClaims = 0;
+      processed++;
 
       try {
         await processMemorySource(memorySource);
@@ -1206,6 +1239,7 @@ async function drainPendingMemorySources() {
   } finally {
     memorySourceProcessorRunning = false;
   }
+  return processed > 0;
 }
 
 function scheduleDrainPendingMemorySources() {
@@ -1231,11 +1265,7 @@ export function startMemorySourceProcessor() {
   }
 
   memorySourceProcessorStarted = true;
-  const timer = setInterval(() => {
-    scheduleDrainPendingMemorySources();
-  }, MEMORY_SOURCE_POLL_INTERVAL_MS);
-  timer.unref();
-  scheduleDrainPendingMemorySources();
+  startAdaptivePoll("memory-sources", drainPendingMemorySources, MEMORY_SOURCE_POLL_INTERVAL_MS, MAX_IDLE_POLL_INTERVAL_MS);
 }
 
 interface SimilarMemoryResult {
@@ -1376,7 +1406,7 @@ const QUERY_EMBEDDING_CACHE_SIZE = 500;
 const queryEmbeddings = new Map<string, Promise<number[]>>();
 
 /** Query embeddings, cached per workspace in this process (retries and repeated questions skip the model call). */
-function cachedQueryEmbedding(owner: string, query: string, timing?: TimingContext): Promise<number[]> {
+export function cachedQueryEmbedding(owner: string, query: string, timing?: TimingContext): Promise<number[]> {
   const key = `${owner}\u0000${query}`;
   const hit = queryEmbeddings.get(key);
   if (hit) {
@@ -1542,11 +1572,17 @@ export async function searchMemories(
 
   const searchStart = performance.now();
 
-  // Step 1: the original query; variants are only a fallback. Full-text search doesn't need the embedding, so it
-  // runs while the embedding is generated (the no-op catch only avoids an unhandled rejection if that fails first).
+  // Step 1: the original query. Full-text search doesn't need the embedding, so it runs while the embedding is
+  // generated; for reranked searches a fast clarity check runs alongside too, and a vague query starts its rewrite
+  // right away (the no-op catches only avoid unhandled rejections when an earlier await fails first).
+  const owner = workspaceId ?? userId;
+  const variantsAllowed = params.expandVariants ?? (rerank ? params.rewrite === "auto" : params.rewrite !== "off");
+  const vagueQuery = rerank && variantsAllowed && params.expandVariants === undefined ? queryNeedsRewrite(query) : Promise.resolve(false);
+  const earlyVariants = vagueQuery.then((vague) => (vague ? generateQueryVariants(query, timing) : null));
+  earlyVariants.catch(() => undefined);
   const ftsPromise = runFtsSearch(query);
   ftsPromise.catch(() => undefined);
-  const originalEmbedding = await cachedQueryEmbedding(workspaceId ?? userId, query, timing);
+  const originalEmbedding = await cachedQueryEmbedding(owner, query, timing);
   const [originalResults, ftsResults] = await Promise.all([runVectorSearch(originalEmbedding), ftsPromise]);
 
   let validVariants: string[] = [];
@@ -1554,27 +1590,22 @@ export async function searchMemories(
   let ftsVariantResults: Array<typeof ftsResults> = [];
   let allResults = [originalResults, ftsResults];
 
-  if (
-    // Reranked searches cast a wide vector net instead (measured: same answers, no extra LLM round trip).
-    (params.expandVariants ?? !rerank) &&
-    new Set(allResults.flat().map((row) => row.id)).size < Math.min(limit, 3)
-  ) {
-    const queryVariants = await generateQueryVariants(query, timing);
-    validVariants = queryVariants.filter((v) => v && v.trim().length > 0);
+  const sparse = new Set(allResults.flat().map((row) => row.id)).size < Math.min(limit, 3);
+  const queryVariants = !variantsAllowed
+    ? null
+    : ((await earlyVariants.catch(() => null)) ?? (sparse ? await generateQueryVariants(query, timing) : null));
+  if (queryVariants) {
+    validVariants = [...new Set(queryVariants.map((v) => v.trim()).filter((v) => v && v !== query.trim()))];
+    // A variant whose embedding fails is skipped instead of failing the whole search.
     const variantEmbeddings = await Promise.all(
-      validVariants.map((variant) => generateEmbedding(variant, timing)),
+      validVariants.map((variant) => cachedQueryEmbedding(owner, variant, timing).catch(() => null)),
     );
-    [variantResults, ftsVariantResults] = await (timing
-      ? withTiming(timing, "db_search_variants", () =>
-          Promise.all([
-            Promise.all(variantEmbeddings.map((emb) => runVectorSearch(emb))),
-            Promise.all(validVariants.map((variant) => runFtsSearch(variant))),
-          ]),
-        )
-      : Promise.all([
-          Promise.all(variantEmbeddings.map((emb) => runVectorSearch(emb))),
-          Promise.all(validVariants.map((variant) => runFtsSearch(variant))),
-        ]));
+    const searchVariants = () =>
+      Promise.all([
+        Promise.all(variantEmbeddings.filter((emb): emb is number[] => emb !== null).map((emb) => runVectorSearch(emb))),
+        Promise.all(validVariants.map((variant) => runFtsSearch(variant))),
+      ]);
+    [variantResults, ftsVariantResults] = await (timing ? withTiming(timing, "db_search_variants", searchVariants) : searchVariants());
     allResults = [
       originalResults,
       ...variantResults,

@@ -32,9 +32,21 @@ Hybrid search combines both signals. That means a query like "What package
 manager should I use?" can match "User prefers pnpm for JavaScript projects",
 while a query like "R2 upload" can still match exact technical terms.
 
-For Context Vault document retrieval, MemContext also uses a re-ranking model on
-the strongest candidate passages before returning results. This improves result
-order when several chunks are related but only one contains the best answer.
+## How A Search Runs
+
+1. **Two searches in parallel.** A meaning (vector) search and a keyword search
+   run at the same time and their results are fused.
+2. **Reranking.** The best candidates (up to 24) are scored by a reranking model
+   on one question: would this memory actually help with this request? Being
+   about the same project or topic is not enough on its own.
+3. **Relevance cutoff.** Memories that don't clear the bar are dropped, so a
+   search can return fewer results, or none, instead of filler. `relevance` in
+   the response is that score (0 to 1).
+4. **Feedback.** Memories you marked `wrong`, `outdated` or `not_helpful` rank
+   lower.
+
+For Context Vault document retrieval, MemContext also reranks the strongest
+candidate passages before returning results.
 
 ## Basic Search
 
@@ -75,6 +87,15 @@ curl "https://api.memcontext.in/api/memories/search?query=What%20package%20manag
   -H "X-API-Key: mc_your_key"
 ```
 
+`project` on its own returns only memories saved with that project. Add
+`includeGlobal=true` to also get memories saved without a project, such as
+preferences that apply everywhere. The project then also guides ranking:
+
+```bash
+curl "https://api.memcontext.in/api/memories/search?query=Which%20package%20manager%20should%20I%20use%3F&project=memcontext&includeGlobal=true" \
+  -H "X-API-Key: mc_your_key"
+```
+
 ## Query Guidelines
 
 - Ask full questions instead of short keyword fragments.
@@ -95,18 +116,33 @@ Less effective:
 package manager
 ```
 
-## Precision Controls
+## Advanced Controls
 
-Most integrations should use the default settings. If you need more control, use
-`threshold`.
+Most integrations should use the defaults: every result is already reranked
+for relevance.
 
-| Threshold     | Behavior         | Use case                                 |
-| ------------- | ---------------- | ---------------------------------------- |
-| `0.2` - `0.4` | Broader results  | Gathering more context before generation |
-| `0.6`         | Default balance  | Most app and assistant retrieval         |
-| `0.7` - `0.8` | Stricter results | Exact or high-confidence lookups         |
+**Query rewriting (`rewrite`).** By default the query is searched exactly as
+written (`rewrite=off`). With `rewrite=auto`, a fast classifier checks the query
+while the first search runs; only queries it finds vague (or that match fewer
+than 3 memories) are rewritten into a few variants whose results are reranked
+together. In our tests `auto` did not find more answers and added 2-3 seconds
+on rewritten queries, so it is opt-in.
 
-Start with the default and tune only after testing real user queries.
+```bash
+curl "https://api.memcontext.in/api/memories/search?query=how%20do%20i%20ship%20it&rewrite=auto" \
+  -H "X-API-Key: mc_your_key"
+```
+
+**Match distance (`threshold`).** The maximum vector distance (0 to 1) for the
+meaning-based search. Lower values are stricter; higher values cast a wider net.
+Reranked searches use a wide net by default and let the reranker decide, so you
+rarely need this.
+
+| Threshold     | Behavior                         |
+| ------------- | -------------------------------- |
+| `0.2` - `0.4` | Strict: only very close matches  |
+| `0.6`         | Moderate                         |
+| `0.8`         | Wide (default for search)        |
 
 ## What It Can And Cannot Do
 

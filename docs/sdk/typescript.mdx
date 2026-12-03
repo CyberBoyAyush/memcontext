@@ -87,7 +87,13 @@ await client.save({
 });
 ```
 
-Returns a save result with `status` set to `saved`, `updated`, `extended`, `duplicate`, or `accepted`.
+Returns a save result with `status` set to `saved`, `updated`, `extended`, `duplicate`, `accepted`, or `skipped`.
+
+Unclear notes are rewritten into a clear, searchable statement before saving; clear notes are stored as written. Pass `rewrite: "off"` to always store your text as written (content over 800 characters is still split into atomic facts).
+
+```typescript
+await client.save({ content: "qa env url is qa.acme.dev", rewrite: "off" });
+```
 
 When `status` is `accepted`, the response includes a `jobId` and message for tracking extraction into atomic memories.
 
@@ -99,11 +105,27 @@ Searches memories using hybrid retrieval. Use full natural-language questions fo
 const results = await client.search({
   query: "What language does the user prefer?",
   limit: 5,
-  threshold: 0.6,
 });
 ```
 
-Returns `{ found, memories }`, where each memory includes content, category, scope, project, relevance, and `createdAt` as a `Date`.
+Returns `{ found, memories }`, where each memory includes content, category, scope, project, relevance, and `createdAt` as a `Date`. Results are reranked for relevance and weak matches are dropped, so `found` can be lower than `limit`.
+
+Options:
+
+| Option          | Default | Description                                                                                                  |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `project`       | -       | Only memories saved with this project                                                                        |
+| `includeGlobal` | `false` | With `project`, also return user-wide memories (saved without a project), such as preferences                |
+| `rewrite`       | `"off"` | `"auto"`: a fast classifier checks the query and only vague ones are rewritten into variants. Usually slower, rarely better |
+| `threshold`     | -       | Advanced: maximum vector distance (lower is stricter). Normally omit                                         |
+
+```typescript
+const results = await client.search({
+  query: "Which package manager should I use?",
+  project: "shopfront",
+  includeGlobal: true,
+});
+```
 
 ### `list(request?)`
 
@@ -229,20 +251,28 @@ Building blocks for plugins, hooks and chat-app integrations. The app name can b
 
 ### `context(request?, options?)`
 
-Ready-to-inject memory for a prompt: the open in-progress note, preferences and memories relevant to `query`, within a token budget. Each line shows its date, app and what it replaced.
+Ready-to-inject memory for a prompt, within a token budget. Lines show a project label when it differs from `project`, and what a memory replaced.
+
+- **Session start** (no `query`): the open in-progress note, the user's preferences (current project first) and, with a `project`, the **project card**: a few stable facts built from that project's memories (stack, commands, conventions, decisions, gotchas), also returned as `card`. Pass `recent: true` to add the newest memories too.
+- **Per prompt** (with `query`): the memories relevant to it, reranked; nothing when no memory applies. Pass `exclude` with the ids you already showed this session to get new ones.
+
+`included` lists the ids actually rendered into `text` (the rest did not fit `maxTokens`).
 
 ```typescript
-const { text, tokens, handoff } = await client.context({
-  query: "continue where I left off",
+const start = await client.context({ project: "shopfront", maxTokens: 900 });
+// start.text goes into the system prompt; start.card?.bullets has the project card.
+
+const recall = await client.context({
+  query: "how do we deploy?",
   project: "shopfront",
-  maxTokens: 600,
+  maxTokens: 300,
+  exclude: start.included,
 });
-// Put `text` in the system prompt or a UserPromptSubmit hook.
 ```
 
 ### `setHandoff(request, options?)` / `getHandoff(request?, options?)`
 
-One open "in progress" note per project. A new note replaces the old one; `done: true` closes it. Notes expire after 14 days.
+One open "in progress" note per project. A new note replaces the old one; `done: true` (or a note starting `In progress: done`) closes it. Notes expire after 14 days.
 
 ```typescript
 await client.setHandoff({

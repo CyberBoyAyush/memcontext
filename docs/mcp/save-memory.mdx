@@ -14,6 +14,7 @@ description: "Persist durable user or project knowledge across sessions."
 | `content`  | string | Yes      | Clear, complete, searchable statement. Full sentences work best - not fragments or keywords.                                  |
 | `category` | string | No       | One of `preference`, `fact`, `decision`, or `context`. See below.                                                             |
 | `project`  | string | No       | Project grouping for known project/app context. Examples: `memcontext`, `carq`. Omit if unsure. Format: lowercase, no spaces. |
+| `userRequested` | boolean | No | `true` only when the user explicitly asked to remember this. Skips the quality check below. |
 
 ### Categories
 
@@ -28,18 +29,17 @@ description: "Persist durable user or project knowledge across sessions."
 
 For normal-size memories:
 
-1. If needed, content is expanded into a more searchable form (skipped when it's already clear)
-2. An embedding is generated
-3. Similar existing memories are found
-4. The relationship is classified (update, extend, similar, or duplicate)
-5. The memory is saved, supersedes an existing one, extends one, or is deduplicated
+1. One quick check decides whether the note is durable knowledge, whether it is clear enough to keep as written, and whether it is time-bound (which sets an expiry)
+2. Task progress, narration, test results and sub-agent briefs are skipped (`status: "skipped"`) unless `userRequested` is `true`
+3. Unclear notes are rewritten into a clear, searchable statement; clear ones are stored as written
+4. Similar existing memories are found (in the same project and user-wide)
+5. The memory is saved, supersedes an existing one, extends one, or is deduplicated. A project-specific memory never replaces or swallows a user-wide one
 
-For larger notes:
+For larger notes (over 350 characters from an agent, 800 otherwise):
 
-1. The request is accepted quickly
-2. The note is prepared for asynchronous extraction
-3. MemContext extracts atomic memories from the note
-4. Each extracted item is saved as its own searchable memory
+1. The request is accepted quickly (`status: "accepted"`)
+2. MemContext extracts only the durable facts from the note in the background
+3. Each extracted fact is saved as its own searchable memory; narration is dropped
 
 ## Timing guidance
 
@@ -56,7 +56,7 @@ The response includes a `status` field indicating what happened:
 | `extended`  | Created a relation to an existing memory                   |
 | `duplicate` | Content already exists, nothing saved                      |
 | `accepted`  | Large content accepted for asynchronous extraction         |
-| `skipped`   | Not saved: the content was only a secret                   |
+| `skipped`   | Not saved: only a secret, or not durable knowledge (expected; do not retry) |
 
 Duplicates are handled automatically - re-saving an already-known fact is safe.
 
@@ -66,6 +66,7 @@ Passwords, API keys, tokens and card numbers are removed before anything is stor
 
 - When something changes, save the new value and say what it replaced, e.g. `"Wedding moved to Dec 19 (was Dec 12)"`. The old memory is kept as history and `search_memory` shows it under `before:`.
 - Content starting with `In progress:`, `WIP:` or `Handoff:` becomes the project's single in-progress note (`kind: "handoff"` in the response). A newer note replaces the old one, so the next session in any app can continue where you stopped. Notes expire after 14 days.
+- When the work is finished, save `In progress: done — <what was completed>`. This closes the open note so no session resumes finished work.
 
 When `status` is `accepted`, the response includes a `jobId` plus a message for tracking extraction.
 

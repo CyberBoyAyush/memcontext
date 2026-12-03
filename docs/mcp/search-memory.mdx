@@ -8,6 +8,11 @@ description: "Retrieve relevant memories for the assistant's current task."
 `search_memory` finds memories that may help the assistant answer, code, plan, or
 make a decision. Use full natural-language questions for best results.
 
+Results are reranked for relevance, and weak matches are dropped, so a search can
+return few results or none. When a plugin already put MemContext memory in the
+context, agents should use that first and search once, with a specific question,
+only for something it is missing.
+
 ## Parameters
 
 | Parameter   | Type   | Required | Default | Description                                                                        |
@@ -15,8 +20,8 @@ make a decision. Use full natural-language questions for best results.
 | `query`     | string | Yes      | -       | Natural language description of what to find. Full sentences produce best results. |
 | `limit`     | number | No       | 5       | Number of results to return. Use higher values for broad topics.                   |
 | `category`  | string | No       | all     | Filter to `preference`, `fact`, `decision`, or `context`.                          |
-| `project`   | string | No       | all     | Filter to a specific known project.                                                |
-| `threshold` | number | No       | 0.6     | Search strictness. Higher values return broader matches.                           |
+| `project`   | string | No       | all     | Current project. Returns that project's memories plus user-wide ones (preferences); other projects are left out. |
+| `threshold` | number | No       | -       | Advanced, normally omit: maximum vector distance (lower is stricter).            |
 
 ## Example
 
@@ -47,11 +52,10 @@ search_memory({
 
 Each result includes a `relevance` score from 0 to 1, the date it was saved and, when known, the app that saved it (`client`).
 
-When a memory replaced older values, the result also includes `previous` (newest first). The MCP tool shows it like this:
+When a memory replaced older values, the result also includes `previous` (newest first). The MCP tool shows results compactly, with the project and date, the id (for updates) and what changed:
 
 ```
-1. [100% match] Wedding moved to Dec 19 (was Dec 12) (fact) · saved 2026-10-06 via chatgpt [id: …]
-   before: "Wedding is on Dec 12 in Jaipur" (2026-10-03)
+1. Wedding moved to Dec 19 (was Dec 12) (life, 2026-10-06) [id: …] (was: "Wedding is on Dec 12 in Jaipur")
 ```
 
 ## Query Guidelines
