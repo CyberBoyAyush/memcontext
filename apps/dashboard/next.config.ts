@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  output: process.env.COOLIFY_STANDALONE === "1" ? "standalone" : undefined,
   allowedDevOrigins: [
     "apimemcontext.loclx.io",
     "dashmemcontext.loclx.io",
