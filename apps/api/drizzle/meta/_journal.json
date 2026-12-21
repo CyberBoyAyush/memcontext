@@ -92,6 +92,13 @@
       "when": 1796515200000,
       "tag": "0012_project_cards_rebuild_log",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797865291859,
+      "tag": "0013_workspace_defaults_and_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -33,10 +33,17 @@ apps/api/
 ```bash
 pnpm dev                      # Start dev server
 pnpm build                    # Build for production
-pnpm drizzle-kit generate     # Generate migrations
-pnpm drizzle-kit migrate      # Apply migrations
-pnpm drizzle-kit push         # Push to dev (no migration file)
+pnpm db:up                    # Start local PG18 + pgvector, bootstrap schema and migrate
+pnpm db:shell                 # Local psql; use pnpm db:studio for the GUI
+pnpm db:generate              # Generate SQL from the managed Drizzle schema
+pnpm db:migrate               # Apply to the local development database only
+pnpm db:prod:status           # Read-only comparison with Apex over SSH
+pnpm db:stop                  # Stop local PostgreSQL while keeping its volume
 ```
+
+Run these commands in `apps/api`. For a new checkout, copy `.env.example` to `.env` if absent. Leave `DATABASE_URL` blank on first setup; `db:up` generates a local password. Keep `.env` private and retain it with the volume. Development connects to `127.0.0.1:55438/memcontext_dev`, with no customer data. The initial schema and migration history through 0012 live in `scripts/baseline-0012.sql` because migration 0000 assumes preexisting tables. Keep that baseline fixed. Never use `db:push` for releases: it can drop legacy tables outside the managed schema.
+
+For production, set `APEX_SSH_HOST` to the SSH alias and `APEX_DB_CONTAINER` to the Coolify database UUID in `.env`. Keep production passwords on Apex. Review the generated SQL, migrate and test locally, verify a recent backup, and run `pnpm db:prod:status`. Only after explicit approval, use the exact `pnpm db:prod:migrate --apply=…` command it prints. This applies the pending batch as `memcontext_owner` in one transaction with a 5-second lock timeout and 2-minute statement timeout. Use a separate reviewed maintenance plan for nontransactional SQL such as `CREATE INDEX CONCURRENTLY`. Recheck status before deploying dependent code.
 
 ## Hono Patterns
 

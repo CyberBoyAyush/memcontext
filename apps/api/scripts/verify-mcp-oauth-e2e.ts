@@ -40,13 +40,16 @@ import {
   user as userTable,
 } from "../src/db/auth-schema.js";
 import { getOrCreateDefaultWorkspace } from "../src/services/subscription.js";
+import { localDatabase } from "./local-database.js";
 
+localDatabase(env.DATABASE_URL);
 if (
-  env.NODE_ENV === "production" ||
-  !env.DATABASE_URL.includes("misty-cherry")
+  ![env.BETTER_AUTH_URL, env.MCP_SERVER_URL, env.DASHBOARD_URL].every(
+    (url) => ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname),
+  )
 ) {
   throw new Error(
-    "Refusing to run: verify-mcp-oauth-e2e only runs against the dev database",
+    "Refusing to run: OAuth tests require local API, MCP and dashboard URLs",
   );
 }
 

@@ -1,15 +1,15 @@
+import "dotenv/config";
 import { defineConfig } from "drizzle-kit";
+import { localDatabase } from "./scripts/local-database.ts";
 
-if (!process.env.DATABASE_URL) {
-  throw new Error("DATABASE_URL environment variable is required");
-}
+const url = localDatabase(process.env.DATABASE_URL);
 
 export default defineConfig({
   schema: ["./src/db/schema.ts", "./src/db/auth-schema.ts"],
   out: "./drizzle",
   dialect: "postgresql",
   dbCredentials: {
-    url: process.env.DATABASE_URL,
+    url: url.href,
   },
   verbose: true,
   strict: true,

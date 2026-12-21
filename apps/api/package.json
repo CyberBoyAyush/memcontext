@@ -14,6 +14,12 @@
     "check-types": "tsc --noEmit",
     "test": "tsx --test src/**/*.test.ts",
     "test:mcp-oauth": "tsx scripts/verify-mcp-oauth-e2e.ts",
+    "db:up": "tsx scripts/local-db.ts up",
+    "db:stop": "tsx scripts/local-db.ts stop",
+    "db:shell": "tsx scripts/local-db.ts shell",
+    "db:studio": "drizzle-kit studio",
+    "db:prod:status": "tsx scripts/apex-migrations.ts status",
+    "db:prod:migrate": "tsx scripts/apex-migrations.ts migrate",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push"

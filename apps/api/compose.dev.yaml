@@ -1,0 +1,31 @@
+name: memcontext-dev
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg18-trixie
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: memcontext_dev
+      POSTGRES_DB: memcontext_dev
+      POSTGRES_PASSWORD: ${MEMCONTEXT_DEV_PASSWORD:?Use pnpm db:up}
+      POSTGRES_INITDB_ARGS: --locale=C.UTF-8 --encoding=UTF8 --data-checksums
+    ports:
+      - "127.0.0.1:55438:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "pg_isready",
+          "-U",
+          "memcontext_dev",
+          "-d",
+          "memcontext_dev",
+          "-h",
+          "127.0.0.1",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  pgdata:

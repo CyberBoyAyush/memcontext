@@ -7,6 +7,7 @@ import {
   integer,
   real,
   index,
+  unique,
   uniqueIndex,
   pgEnum,
   vector,
@@ -358,7 +359,7 @@ export const memorySourceChunks = pgTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
-    uniqueIndex("memory_source_chunks_source_index_idx").on(
+    unique("memory_source_chunks_source_index_unique").on(
       table.sourceId,
       table.chunkIndex,
     ),
@@ -412,7 +413,7 @@ export const memoryEvidence = pgTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
-    uniqueIndex("memory_evidence_memory_chunk_idx").on(
+    unique("memory_evidence_memory_chunk_unique").on(
       table.memoryId,
       table.chunkId,
     ),
@@ -461,7 +462,7 @@ export const workspaces = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
-    slug: text("slug").notNull().unique(),
+    slug: text("slug").notNull().unique("workspaces_slug_key1"),
     createdByUserId: text("created_by_user_id").notNull(),
     billingOwnerUserId: text("billing_owner_user_id").notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -511,7 +512,7 @@ export const workspaceMembers = pgTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
-    uniqueIndex("workspace_members_workspace_user_idx").on(
+    unique("workspace_members_workspace_user_new_unique").on(
       table.workspaceId,
       table.userId,
     ),
@@ -542,7 +543,7 @@ export const workspaceInvitations = pgTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     email: text("email").notNull(),
     role: text("role").notNull().default("member"),
-    tokenHash: text("token_hash").notNull().unique(),
+    tokenHash: text("token_hash").notNull().unique("workspace_invitations_token_hash_key1"),
     invitedByUserId: text("invited_by_user_id").notNull(),
     acceptedByUserId: text("accepted_by_user_id"),
     expiresAt: timestamp("expires_at").notNull(),
@@ -553,7 +554,6 @@ export const workspaceInvitations = pgTable(
   (table) => [
     index("workspace_invitations_workspace_idx").on(table.workspaceId),
     index("workspace_invitations_email_idx").on(table.email),
-    index("workspace_invitations_token_hash_idx").on(table.tokenHash),
   ],
 );
 
