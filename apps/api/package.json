@@ -37,7 +37,6 @@
     "@memcontext/types": "workspace:*",
     "@openrouter/ai-sdk-provider": "^1.5.4",
     "@openrouter/sdk": "^0.3.10",
-    "@upstash/redis": "^1.36.0",
     "ai": "^5.0.0",
     "better-auth": "^1.7.10",
     "dodopayments": "^2.15.0",

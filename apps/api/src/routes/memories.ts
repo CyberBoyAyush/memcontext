@@ -25,11 +25,6 @@ import {
   listMemories,
 } from "../services/memory.js";
 import { checkMemoryLimit } from "../services/subscription.js";
-import {
-  cacheProfile,
-  getCachedProfile,
-  invalidateCachedProfile,
-} from "../services/cache.js";
 import { getTimingContext } from "../middleware/request-logger.js";
 import type {
   FeedbackType,
@@ -262,7 +257,8 @@ async function resolveWritableMemoryWorkspace(
   auth: EitherAuthContext,
   requestedWorkspaceId?: string,
 ) {
-  const workspaceId = await resolveMemoryWorkspace(auth, requestedWorkspaceId);
+  if (auth.authType !== "session") await resolveMemoryWorkspace(auth, requestedWorkspaceId);
+  const workspaceId = requestedWorkspaceId ?? auth.workspaceId;
   const membership = await requireWorkspaceMember(auth.userId, workspaceId);
   if (membership.role === "viewer") {
     throw new HTTPException(403, { message: "Viewers cannot modify memories" });
@@ -353,27 +349,6 @@ app.post(
       throw new HTTPException(403, {
         message: `Memory limit exceeded. Current: ${result.current}, Limit: ${result.limit}. Upgrade your plan at https://app.memcontext.in/settings`,
       });
-    }
-
-
-    if (
-      result.status === "saved" ||
-      result.status === "updated" ||
-      result.status === "extended"
-    ) {
-      const persistedMemory = await getMemory(
-        auth.userId,
-        result.id!,
-        body.scope,
-        workspaceId,
-      );
-      await invalidateCachedProfile(
-        auth.userId,
-        workspaceId,
-        persistedMemory?.scope ?? body.scope,
-        persistedMemory?.project ?? body.project,
-      ).catch(() => {});
-      await invalidateCachedProfile(auth.userId, workspaceId, body.scope).catch(() => {});
     }
 
     return c.json(result, result.status === "accepted" ? 202 : 201);
@@ -593,31 +568,12 @@ app.get(
     const workspaceId = await resolveMemoryWorkspace(auth, query.workspaceId);
     const visibleUserId = await resolveMemoryVisibility(auth, workspaceId);
 
-    const cached = await getCachedProfile(
-      auth.userId,
-      workspaceId,
-      query.scope,
-      query.project,
-      visibleUserId,
-    );
-    if (cached) {
-      return c.json(cached);
-    }
-
     const profile = await getMemoryProfile(
       auth.userId,
       workspaceId,
       query.project,
       query.scope,
       visibleUserId,
-    );
-    await cacheProfile(
-      auth.userId,
-      workspaceId,
-      query.scope,
-      query.project,
-      visibleUserId,
-      profile,
     );
     return c.json(profile);
   },
@@ -828,15 +784,6 @@ app.post(
       auth,
       query.workspaceId,
     );
-    const visibleUserId = await resolveMemoryVisibility(auth, workspaceId);
-    const existing = await getMemory(
-      auth.userId,
-      memoryId,
-      query.scope,
-      workspaceId,
-      visibleUserId,
-    );
-
     const deleted = await deleteMemory(
       auth.userId,
       workspaceId,
@@ -847,17 +794,6 @@ app.post(
     if (!deleted) {
       throw new HTTPException(404, { message: "Memory not found" });
     }
-
-    await Promise.all([
-      invalidateCachedProfile(auth.userId, workspaceId, existing?.scope),
-      invalidateCachedProfile(
-        auth.userId,
-        workspaceId,
-        existing?.scope,
-        existing?.project,
-      ),
-    ]).catch(() => {});
-
 
     return c.json({ success: true, message: "Memory forgotten" });
   },
@@ -908,13 +844,6 @@ app.patch(
       auth,
       query.workspaceId,
     );
-    const existing = await getMemory(
-      auth.userId,
-      memoryId,
-      query.scope,
-      workspaceId,
-    );
-
     const result = await updateMemory({
       userId: auth.userId,
       workspaceId,
@@ -931,17 +860,6 @@ app.patch(
         message: result.error ?? "Failed to update memory",
       });
     }
-
-    await Promise.all([
-      invalidateCachedProfile(auth.userId, workspaceId, existing?.scope),
-      invalidateCachedProfile(
-        auth.userId,
-        workspaceId,
-        existing?.scope,
-        existing?.project,
-      ),
-      invalidateCachedProfile(auth.userId, workspaceId, existing?.scope, body.project),
-    ]).catch(() => {});
 
     return c.json(result);
   },
@@ -964,22 +882,6 @@ app.delete(
       body.scope,
     );
 
-    const invalidations = result.affectedMemories.flatMap((memory) => [
-      invalidateCachedProfile(
-        auth.userId,
-        workspaceId,
-        memory.scope ?? undefined,
-      ),
-      invalidateCachedProfile(
-        auth.userId,
-        workspaceId,
-        memory.scope ?? undefined,
-        memory.project ?? undefined,
-      ),
-    ]);
-    await Promise.all(invalidations).catch(() => {});
-
-
     return c.json({ success: true, deletedCount: result.deletedCount });
   },
 );
@@ -998,13 +900,6 @@ app.delete(
       auth,
       query.workspaceId,
     );
-    const existing = await getMemory(
-      auth.userId,
-      memoryId,
-      query.scope,
-      workspaceId,
-    );
-
     const deleted = await deleteMemory(
       auth.userId,
       workspaceId,
@@ -1015,17 +910,6 @@ app.delete(
     if (!deleted) {
       throw new HTTPException(404, { message: "Memory not found" });
     }
-
-    await Promise.all([
-      invalidateCachedProfile(auth.userId, workspaceId, existing?.scope),
-      invalidateCachedProfile(
-        auth.userId,
-        workspaceId,
-        existing?.scope,
-        existing?.project,
-      ),
-    ]).catch(() => {});
-
 
     return c.json({ success: true });
   },

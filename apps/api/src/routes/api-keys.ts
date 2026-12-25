@@ -12,7 +12,6 @@ import {
   extractKeyPrefix,
   hashApiKey,
 } from "../utils/index.js";
-import { invalidateApiKey } from "../services/cache.js";
 import { eq, and } from "drizzle-orm";
 import type { CreateApiKeyResponse, ApiKey } from "@memcontext/types";
 import { getOrCreateDefaultWorkspace } from "../services/subscription.js";
@@ -122,13 +121,11 @@ app.delete("/:id", zValidator("param", apiKeyIdParamSchema), async (c) => {
   const [deletedKey] = await db
     .delete(apiKeys)
     .where(and(eq(apiKeys.id, keyId), eq(apiKeys.userId, userId)))
-    .returning({ keyHash: apiKeys.keyHash });
+    .returning({ id: apiKeys.id });
 
   if (!deletedKey) {
     throw new HTTPException(404, { message: "API key not found" });
   }
-
-  await invalidateApiKey(deletedKey.keyHash);
 
   return c.json({ success: true });
 });

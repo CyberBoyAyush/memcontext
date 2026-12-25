@@ -14,9 +14,8 @@ Single source of truth for all business logic. Both MCP and web call this API.
   "drizzle-orm": "^0.45.0",
   "pg": "^8.16.0",
   "zod": "^4.2.0",
-  "better-auth": "^1.4.0",
-  "@openrouter/sdk": "^0.3.0",
-  "@upstash/redis": "^1.36.0"
+  "better-auth": "^1.7.10",
+  "@openrouter/sdk": "^0.3.0"
 }
 ```
 
@@ -139,16 +138,6 @@ if (apiKey) {
 - Distance < 0.40 = Similarity > 0.60 (search result threshold)
 - Search returns top 5 results by default
 
-## Caching (Upstash Redis)
+## Caching
 
-Only API key validation is cached:
-
-```typescript
-const cacheKey = `apikey:${keyHash}`;
-const TTL = 7 * 24 * 60 * 60; // 7 days
-
-// GETEX: Get and extend TTL
-const cached = await redis.getex(cacheKey, { ex: TTL });
-```
-
-Invalidate on: key revoked, plan changed.
+PostgreSQL is the only datastore. API keys are validated with one joined query per request; rate limits use the `rate_limits` table. Query embeddings are cached in process memory.

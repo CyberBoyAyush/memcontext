@@ -18,12 +18,6 @@ const optionalUrl = z.preprocess(
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
   OPENROUTER_API_KEY: z.string().min(1, "OPENROUTER_API_KEY is required"),
-  UPSTASH_REDIS_REST_URL: z
-    .string()
-    .url("UPSTASH_REDIS_REST_URL must be a valid URL"),
-  UPSTASH_REDIS_REST_TOKEN: z
-    .string()
-    .min(1, "UPSTASH_REDIS_REST_TOKEN is required"),
   PORT: z.string().optional().default("3000"),
   NODE_ENV: z.enum(["dev", "production", "test"]).optional().default("dev"),
   LOG_LEVEL: z

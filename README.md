@@ -386,9 +386,8 @@ MemContext is open source and can be self-hosted. The project is a Turborepo mon
 | Language         | TypeScript 5.9.2                       |
 | API Framework    | Hono 4.7                               |
 | Frontend         | Next.js 16.1, React 19, Tailwind CSS 4 |
-| Database         | Neon (PostgreSQL with pgvector)        |
+| Database         | PostgreSQL with pgvector               |
 | ORM              | Drizzle ORM 0.45                       |
-| Cache            | Upstash Redis                          |
 | Auth             | Better Auth (Google + GitHub OAuth)    |
 | Payments         | Dodo Payments                          |
 | AI/Embeddings    | OpenRouter, Vercel AI SDK              |
@@ -402,7 +401,6 @@ MemContext is open source and can be self-hosted. The project is a Turborepo mon
 - Node.js 20.9+
 - pnpm 9.0+
 - PostgreSQL database with pgvector extension (e.g. [Neon](https://neon.tech/))
-- [Upstash Redis](https://upstash.com/) account
 - [OpenRouter](https://openrouter.ai/) API key
 - Cloudflare R2 bucket for Context Vault uploads
 - Mistral API key for OCR on PDFs, DOCX, and image documents
@@ -425,8 +423,6 @@ Create `.env` files in `apps/api`, `apps/mcp`, `apps/dashboard`, and `apps/websi
 | -------------------------------------------------------------------------------- | -------------------------------------------- |
 | `DATABASE_URL`                                                                   | PostgreSQL connection string (with pgvector) |
 | `OPENROUTER_API_KEY`                                                             | For embeddings, LLM rewriting, and Jev decisions |
-| `UPSTASH_REDIS_REST_URL`                                                         | Redis for rate limiting and caching          |
-| `UPSTASH_REDIS_REST_TOKEN`                                                       | Redis auth token                             |
 | `BETTER_AUTH_SECRET`                                                             | Auth secret (min 32 chars)                   |
 | `BETTER_AUTH_URL`                                                                | API URL (e.g. `http://localhost:3000`)       |
 | `DASHBOARD_URL`                                                                  | Dashboard URL (e.g. `http://localhost:3020`) |

@@ -20,6 +20,7 @@ apps/mcp/
 ```bash
 pnpm dev          # Start MCP server (stdio)
 pnpm build        # Build for distribution
+pnpm inspect      # MCP Inspector against the stdio server
 ```
 
 ## MCP SDK Patterns
@@ -43,61 +44,9 @@ serveStdio(() => {
 // @modelcontextprotocol/node. Auth: API-key headers, or OAuth Bearer/DPoP JWTs.
 ```
 
-### Tool Definition
+### Tools and API client
 
-```typescript
-// src/tools/save-memory.ts
-import { z } from "zod";
-
-export const saveMemorySchema = z.object({
-  content: z.string().describe("The memory to save"),
-  category: z.enum(["preference", "fact", "decision", "context"]).optional(),
-  project: z
-    .string()
-    .optional()
-    .describe("Project name (lowercase, no spaces)"),
-});
-
-export async function saveMemoryHandler(
-  args: z.infer<typeof saveMemorySchema>,
-) {
-  const response = await apiClient.post("/api/memories", args);
-  return {
-    content: [{ type: "text", text: JSON.stringify(response) }],
-  };
-}
-```
-
-### API Client
-
-```typescript
-// src/lib/api-client.ts
-const API_BASE = process.env.MEMCONTEXT_API_URL || "http://localhost:3000";
-const API_KEY = process.env.MEMCONTEXT_API_KEY;
-
-export async function post(path: string, body: unknown) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-API-Key": API_KEY!,
-    },
-    body: JSON.stringify(body),
-  });
-  return res.json();
-}
-
-export async function get(path: string, params?: Record<string, string>) {
-  const url = new URL(`${API_BASE}${path}`);
-  if (params) {
-    Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
-  }
-  const res = await fetch(url, {
-    headers: { "X-API-Key": API_KEY! },
-  });
-  return res.json();
-}
-```
+All tools are registered in `src/tools.ts` and call the API through `src/lib/api-client.ts`, which forwards the caller's API key or OAuth token and client name. Tool descriptions are what agents read to decide when to save and search: change them deliberately.
 
 ## Tool Descriptions (Guardrails)
 
@@ -147,11 +96,7 @@ User adds to `claude_desktop_config.json`:
 
 ## Testing
 
-Use MCP Inspector for testing:
-
-```bash
-npx @modelcontextprotocol/inspector
-```
+`pnpm inspect` for manual checks. The API's `pnpm test:mcp-oauth` covers sign-in, refresh and tool calls end to end.
 
 ## Key Rules
 

@@ -15,7 +15,7 @@ import {
   randomUUID,
 } from "node:crypto";
 import { request as httpRequest } from "node:http";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { fileURLToPath } from "node:url";
 import {
   Client,
@@ -721,6 +721,83 @@ try {
       return `refresh ttl≈30d, access expires_in=${refreshed.expires_in}`;
     },
   );
+
+  // ---------- refresh survives real clients ----------
+  await check("Lost, overlapping and reused refreshes", async () => {
+    const clientId = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+    const refresh = async (refreshToken: string) => {
+      const res = await fetch(`${ISSUER}/oauth2/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: refreshToken,
+          client_id: clientId,
+        }),
+      });
+      return { status: res.status, tokens: (await res.json()) as TokenSet };
+    };
+    const signIn = async () => {
+      const { tokens } = await exchangeCode({
+        clientId,
+        redirectUri: "https://claude.ai/api/mcp/auth_callback",
+        workspaceId: workspaceA,
+      });
+      assert(tokens.refresh_token, "no refresh token");
+      return tokens.refresh_token;
+    };
+    // Rotations happened `hours` ago as far as the server can tell.
+    const age = (hours: number) =>
+      db.execute(
+        sql`update oauth_refresh_token set created_at = created_at - make_interval(hours => ${hours}), rotated_at = rotated_at - make_interval(hours => ${hours}), rotation_replay_expires_at = rotation_replay_expires_at - make_interval(hours => ${hours}) where user_id = ${testUser.id}`,
+      );
+    const otherDevice = await signIn();
+    const first = await signIn();
+
+    const overlapping = await Promise.all([refresh(first), refresh(first), refresh(first)]);
+    assert(
+      overlapping.every((r) => r.status === 200) &&
+        new Set(overlapping.map((r) => r.tokens.refresh_token)).size === 1,
+      `overlapping refreshes: ${overlapping.map((r) => r.status)}`,
+    );
+    const second = overlapping[0].tokens.refresh_token!;
+
+    // The answer is used once the client calls the API with its access token; until then it counts as lost.
+    await age(10);
+    const lost = await refresh(first);
+    assert(
+      lost.status === 200 && lost.tokens.refresh_token === second,
+      `answer lost 10 h ago: ${lost.status}`,
+    );
+
+    const third = await refresh(second);
+    assert(third.status === 200, `next refresh: ${third.status}`);
+    assert(
+      (await apiStatusWithBearer(third.tokens.access_token)) === 200,
+      "api rejected the refreshed token",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await age(10);
+    assert((await refresh(second)).status === 400, "used answer repeated");
+    assert(
+      (await refresh(third.tokens.refresh_token!)).status === 400,
+      "grant survived reuse of an old token",
+    );
+    assert(
+      (await refresh(otherDevice)).status === 200,
+      "reuse signed out the user's other device",
+    );
+    claude = {
+      ...claude!,
+      tokens: (
+        await exchangeCode({
+          clientId,
+          redirectUri: "https://claude.ai/api/mcp/auth_callback",
+          workspaceId: workspaceA,
+        })
+      ).tokens,
+    };
+  });
 
   // ---------- workspace binding & revocation ----------
   await check("Grants stay bound to their consented workspace", async () => {

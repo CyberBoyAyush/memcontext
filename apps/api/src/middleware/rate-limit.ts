@@ -1,6 +1,7 @@
 import { createMiddleware } from "hono/factory";
 import { HTTPException } from "hono/http-exception";
-import { redis } from "../lib/redis.js";
+import { lt, sql } from "drizzle-orm";
+import { db, rateLimits } from "../db/index.js";
 import { logger } from "../lib/logger.js";
 import type { PlanType } from "../db/schema.js";
 import type { EitherAuthContext } from "./either-auth.js";
@@ -32,26 +33,47 @@ const PLAN_RATE_LIMITS: Record<
   ultimate: { saveMemory: 1_000, searchMemory: 2_000, feedback: 300 },
 };
 
+/** Fixed-window counter in PostgreSQL: one atomic upsert, exact across API instances. */
 async function checkRateLimit(
   key: string,
   config: RateLimitConfig,
 ): Promise<{ allowed: boolean; remaining: number; resetAt: number }> {
   const now = Date.now();
-  const windowKey = `${config.keyPrefix}${key}:${Math.floor(now / config.windowMs)}`;
-
-  const count = await redis.incr(windowKey);
-
-  if (count === 1) {
-    await redis.expire(windowKey, Math.ceil(config.windowMs / 1000));
-  }
-
   const resetAt = (Math.floor(now / config.windowMs) + 1) * config.windowMs;
+  const windowEnd = new Date(resetAt);
 
-  return {
-    allowed: count <= config.max,
-    remaining: Math.max(0, config.max - count),
-    resetAt,
-  };
+  try {
+    const [{ count }] = await db
+      .insert(rateLimits)
+      .values({ key: `${config.keyPrefix}${key}`, count: 1, resetAt: windowEnd })
+      .onConflictDoUpdate({
+        target: rateLimits.key,
+        set: {
+          count: sql`CASE WHEN ${rateLimits.resetAt} < excluded.reset_at THEN 1 ELSE ${rateLimits.count} + 1 END`,
+          resetAt: sql`GREATEST(${rateLimits.resetAt}, excluded.reset_at)`,
+        },
+      })
+      .returning({ count: rateLimits.count });
+    return { allowed: count <= config.max, remaining: Math.max(0, config.max - count), resetAt };
+  } catch (error) {
+    // A failing counter must not take the API down with it.
+    logger.error(
+      { rateLimitKey: key.substring(0, 20), errorMessage: error instanceof Error ? error.message : String(error) },
+      "rate limit check failed, allowing request",
+    );
+    return { allowed: true, remaining: config.max, resetAt };
+  }
+}
+
+/** Deletes counters of past windows (one row per user or IP remains only while it is active). */
+export function startRateLimitCleanup() {
+  setInterval(() => {
+    db.delete(rateLimits)
+      .where(lt(rateLimits.resetAt, new Date()))
+      .catch((error: unknown) => {
+        logger.warn({ errorMessage: error instanceof Error ? error.message : String(error) }, "rate limit cleanup failed");
+      });
+  }, 10 * 60_000).unref();
 }
 
 function getClientIdentifier(

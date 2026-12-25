@@ -1,7 +1,6 @@
 import {
   db,
   subscriptions,
-  apiKeys,
   PLAN_LIMITS,
   workspaceMembers,
 } from "../db/index.js";
@@ -10,33 +9,10 @@ import type { PlanType, SubscriptionStatus } from "../db/schema.js";
 import { and, eq } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { env } from "../env.js";
-import { invalidateApiKey } from "./cache.js";
 
 // Generic webhook payload type - accepts any Dodo webhook structure
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type WebhookPayload = any;
-
-/**
- * Invalidates all cached API keys for a user
- * Called when plan changes so API requests get fresh plan data
- */
-async function invalidateUserCache(userId: string): Promise<void> {
-  const userKeys = await db
-    .select({ keyHash: apiKeys.keyHash })
-    .from(apiKeys)
-    .where(eq(apiKeys.userId, userId));
-
-  for (const { keyHash } of userKeys) {
-    await invalidateApiKey(keyHash);
-  }
-
-  if (userKeys.length > 0) {
-    logger.debug(
-      { userId, invalidatedCount: userKeys.length },
-      "invalidated user API key caches after plan change",
-    );
-  }
-}
 
 /**
  * Maps Dodo product ID to our internal plan type
@@ -242,9 +218,6 @@ export async function handleSubscriptionActive(
     })
     .where(eq(subscriptions.workspaceId, target.workspaceId));
 
-  // Invalidate API key cache so requests get fresh plan data
-  await invalidateUserCache(target.userId);
-
   logger.info(
     {
       userId: target.userId,
@@ -339,9 +312,6 @@ export async function handleSubscriptionExpired(
       updatedAt: new Date(),
     })
     .where(eq(subscriptions.dodoSubscriptionId, subscriptionId));
-
-  // Invalidate API key cache so requests get fresh plan data
-  await invalidateUserCache(sub.userId);
 
   logger.info(
     { userId: sub.userId, subscriptionId },
@@ -475,9 +445,6 @@ export async function handleSubscriptionPlanChanged(
       updatedAt: new Date(),
     })
     .where(eq(subscriptions.dodoSubscriptionId, subscriptionId));
-
-  // Invalidate API key cache so requests get fresh plan data
-  await invalidateUserCache(sub.userId);
 
   logger.info(
     { userId: sub.userId, subscriptionId, oldPlan: sub.plan, newPlan },
