@@ -303,10 +303,11 @@ async function searchContextVaultChunks(params: {
   const baseChunkConditions = [
     eq(memorySourceChunks.workspaceId, params.workspaceId),
     eq(memorySourceChunks.vaultId, params.vaultId),
-    params.scopes && params.scopes.length > 0
-      ? inArray(memorySourceChunks.scope, params.scopes)
-      : params.scope
-        ? eq(memorySourceChunks.scope, params.scope)
+    // `scope` is the isolation boundary: `scopes` never widens it.
+    params.scope
+      ? eq(memorySourceChunks.scope, params.scope)
+      : params.scopes && params.scopes.length > 0
+        ? inArray(memorySourceChunks.scope, params.scopes)
         : isNull(memorySourceChunks.scope),
   ];
   if (noProject) {

@@ -1099,7 +1099,8 @@ export class MemContextClient {
         vaultId: request.vaultId,
         query: request.query,
         mode: request.mode,
-        scope: normalizeScope(request.scope) ?? this.defaultScope,
+        // The API stays inside `scope` when it gets both, so explicit scopes replace the client's default scope.
+        scope: normalizeScope(request.scope) ?? (scopes?.length ? undefined : this.defaultScope),
         scopes,
         project: normalizeProject(request.project) ?? this.defaultProject,
         limit: request.limit,

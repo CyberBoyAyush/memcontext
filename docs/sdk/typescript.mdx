@@ -509,6 +509,10 @@ console.log(results.chunks);
 console.log(results.memories);
 ```
 
+Pass `scope` to stay inside one lane, or `scopes` to search several. With both,
+the search stays inside `scope`. Passing only `scopes` replaces the client's
+default scope for that request.
+
 Hybrid mode keeps `chunks[]` and `memories[]` separate. For answer generation,
 pass `chunks[]` as source document context and convert `memories[]` into a
 second memory-context document. Curated company facts use

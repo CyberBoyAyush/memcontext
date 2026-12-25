@@ -467,13 +467,13 @@ paths:
           schema:
             type: string
             maxLength: 200
-          description: Search one hard lane inside the workspace. Omit when using `scopes`.
+          description: Search one hard lane inside the workspace. Results never leave it, even when `scopes` is also sent.
         - in: query
           name: scopes
           schema:
             type: string
             maxLength: 1000
-          description: Comma-separated scopes for multi-scope retrieval, for example `dev,billing`. Takes precedence over `scope`.
+          description: Comma-separated scopes for multi-scope retrieval, for example `dev,billing`. Ignored when `scope` is sent.
         - in: query
           name: project
           schema:

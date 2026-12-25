@@ -38,7 +38,7 @@ Add dependencies with `pnpm add <pkg> --filter=@memcontext/api` (shared dev tool
 
 ## Memory isolation
 
-Use a first-class optional `scope` field as the hard isolation boundary for memory operations. When a request provides `scope`, all save, search, list, profile, get, update, delete, and history queries must only operate within that scope. Keep `project` as a soft grouping and filtering field, not a security boundary.
+Use a first-class optional `scope` field as the hard isolation boundary for memory operations. When a request provides `scope`, all save, search, list, profile, get, update, delete, and history queries must only operate within that scope. Context Vault search also accepts `scopes` (several lanes); it is ignored when `scope` is sent and must never widen it. Keep `project` as a soft grouping and filtering field, not a security boundary.
 
 MCP tools intentionally do not expose `scope`; they operate on unscoped assistant memory with optional `project` grouping. Use `scope` only through REST/API/dashboard/SDK surfaces where the caller can provide a real tenant/user isolation key.
 

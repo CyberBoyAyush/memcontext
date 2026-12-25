@@ -18,8 +18,9 @@ Example:
 
 ## Scope
 
-`scope` is a hard lane inside a workspace. Use it when retrieval should stay
-inside a domain unless the caller explicitly asks for more scopes.
+`scope` is a hard lane inside a workspace. Use it when retrieval must stay
+inside a domain. A request with `scope` never returns results from another
+scope, even if it also sends `scopes`.
 
 Examples:
 

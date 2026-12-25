@@ -270,10 +270,11 @@ export async function searchMemories(
     eq(memories.isCurrent, true),
     isNull(memories.deletedAt),
     activeMemoryCondition,
-    scopes && scopes.length > 0
-      ? inArray(memories.scope, scopes)
-      : scope
-        ? eq(memories.scope, scope)
+    // `scope` is the isolation boundary: `scopes` never widens it.
+    scope
+      ? eq(memories.scope, scope)
+      : scopes && scopes.length > 0
+        ? inArray(memories.scope, scopes)
         : isNull(memories.scope),
     memoryTypes.length === 1 ? eq(memories.memoryType, memoryTypes[0]) : inArray(memories.memoryType, memoryTypes),
   ];

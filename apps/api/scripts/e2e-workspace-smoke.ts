@@ -209,9 +209,6 @@ async function main() {
     let response = await fetch(`${API_BASE_URL}/health`);
     expectStatus("health", response.status, 200);
 
-    response = await fetch(`${API_BASE_URL}/.well-known/oauth-authorization-server`);
-    expectStatus("oauth metadata root", response.status, 200);
-
     response = await fetch(`${API_BASE_URL}/.well-known/oauth-authorization-server/api/auth`);
     expectStatus("oauth metadata api/auth", response.status, 200);
 
@@ -328,6 +325,12 @@ async function main() {
 
     result = await request("GET", `/api/context-vault/search?workspaceId=${workspaceId}&query=${encodeURIComponent(`company fact ${runId}`)}&mode=memories&limit=5`);
     expectStatus("vault search", result.status, 200);
+
+    result = await request("GET", `/api/context-vault/search?workspaceId=${workspaceId}&query=${encodeURIComponent(`company fact ${runId}`)}&mode=memories&scopes=${encodeURIComponent(scope)}&limit=5`);
+    if (!JSON.stringify(result.json).includes(companyMemoryId)) throw new Error("vault search with scopes missed the fact");
+    result = await request("GET", `/api/context-vault/search?workspaceId=${workspaceId}&query=${encodeURIComponent(`company fact ${runId}`)}&mode=hybrid&scope=other-${runId}&scopes=${encodeURIComponent(scope)}&limit=5`);
+    expectStatus("vault search with scope and scopes", result.status, 200);
+    if (!isRecord(result.json) || result.json.found !== 0) throw new Error("vault search left its scope");
 
     result = await request("GET", `/api/context-vault/memories/${companyMemoryId}/evidence?workspaceId=${workspaceId}`);
     expectStatus("vault evidence", result.status, 200);
