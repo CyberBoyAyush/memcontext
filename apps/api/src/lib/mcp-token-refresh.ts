@@ -14,6 +14,7 @@ const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const ANSWER_READY_TIMEOUT_MS = 3_000;
 const ANSWER_POLL_MS = 100;
 const REPLAY_ALLOWED_MS = 60_000;
+/** Time Better Auth keeps to serve a retry admitted at the very end of that minute. */
 const REPLAY_MARGIN_MS = 5_000;
 const USED_ANSWERS_REMEMBERED = 5_000;
 
@@ -96,7 +97,7 @@ async function openLateRepeat(row: RefreshRow): Promise<boolean> {
     if (count > LATE_REPEATS_PER_WEEK) return false;
     await tx
       .update(oauthRefreshToken)
-      .set({ rotationReplayExpiresAt: new Date(Date.now() + REPLAY_ALLOWED_MS) })
+      .set({ rotationReplayExpiresAt: new Date(Date.now() + REPLAY_ALLOWED_MS + REPLAY_MARGIN_MS) })
       .where(eq(oauthRefreshToken.id, row.id));
     return true;
   });
