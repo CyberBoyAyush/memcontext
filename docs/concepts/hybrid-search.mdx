@@ -42,7 +42,11 @@ while a query like "R2 upload" can still match exact technical terms.
 3. **Relevance cutoff.** Memories that don't clear the bar are dropped, so a
    search can return fewer results, or none, instead of filler. `relevance` in
    the response is that score (0 to 1).
-4. **Feedback.** Memories you marked `wrong`, `outdated` or `not_helpful` rank
+4. **Order.** Results come best match first. The order starts from `relevance`,
+   then favors memories the first search already ranked high and the one memory
+   that answers the request most directly. A result can therefore appear above
+   one with a slightly higher `relevance`.
+5. **Feedback.** Memories you marked `wrong`, `outdated` or `not_helpful` rank
    lower.
 
 For Context Vault document retrieval, MemContext also reranks the strongest

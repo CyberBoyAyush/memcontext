@@ -15,7 +15,6 @@ import { db, ingestSessions, memories, memorySources } from "../db/index.js";
 import { generateEmbedding } from "./embedding.js";
 import { enqueueTranscriptChunk, searchMemories } from "./memory.js";
 import { checkMemoryLimit, incrementMemoryCount } from "./subscription.js";
-import { invalidateCachedProfile } from "./cache.js";
 import { redactSecrets, isOnlySecret } from "../lib/redact.js";
 import {
   chunkTranscript,
@@ -165,7 +164,6 @@ export async function setHandoff(
     });
     // Explicit `done` callers learn there was nothing open; a "done" note simply has nothing left to close.
     if (!closed) return { status: params.done === true ? "none" : "closed", handoff: null };
-    await invalidateCachedProfile(params.userId, params.workspaceId, scope, project).catch(() => {});
     logger.info({ userId: params.userId, project, handoffId: closed }, "handoff closed");
     return { status: "closed", handoff: null };
   }
@@ -220,7 +218,6 @@ export async function setHandoff(
   if (!result) {
     throw new Error("Memory limit exceeded");
   }
-  await invalidateCachedProfile(params.userId, params.workspaceId, scope, project).catch(() => {});
   logger.info({ userId: params.userId, project, handoffId: result.row.id, replaced: result.replacedId }, "handoff saved");
   return {
     status: result.replacedId ? "updated" : "saved",

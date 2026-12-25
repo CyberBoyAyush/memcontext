@@ -11,7 +11,6 @@ import {
 } from "../db/schema.js";
 import { eq, ilike, or, count, isNull, and, sql } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
-import { invalidateApiKey } from "./cache.js";
 import { getOrCreateDefaultWorkspace } from "./subscription.js";
 
 export interface ListUsersParams {
@@ -283,16 +282,6 @@ export async function updateUserPlan(
       },
     });
 
-  // Invalidate cached API keys so they get fresh plan data on next request
-  const userApiKeys = await db
-    .select({ keyHash: apiKeys.keyHash })
-    .from(apiKeys)
-    .where(eq(apiKeys.userId, userId));
-
-  for (const { keyHash } of userApiKeys) {
-    await invalidateApiKey(keyHash);
-  }
-
   logger.info(
     {
       adminId,
@@ -301,7 +290,6 @@ export async function updateUserPlan(
       previousPlan,
       newPlan: plan,
       newLimit,
-      invalidatedKeys: userApiKeys.length,
     },
     "admin updated workspace plan",
   );

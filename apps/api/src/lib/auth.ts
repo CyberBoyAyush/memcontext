@@ -30,6 +30,7 @@ import {
   MCP_WORKSPACE_CLAIM,
   resolveMcpWorkspaceId,
 } from "../services/mcp-workspace.js";
+import { REFRESH_OVERLAP_SECONDS } from "./mcp-token-refresh.js";
 import { logger } from "./logger.js";
 import { sendAuthEmail } from "./email.js";
 
@@ -210,6 +211,8 @@ export const auth: AuthWithPlugins = betterAuth({
       scopes: [MCP_SCOPE, "offline_access"],
       // DCR fallback for clients without CIMD (Codex, Cursor, OpenCode, ...).
       allowDynamicClientRegistration: true,
+      // Repeated refreshes get the same answer; lib/mcp-token-refresh.ts decides which ones qualify.
+      refreshTokenReuseInterval: REFRESH_OVERLAP_SECONDS,
       allowUnauthenticatedClientRegistration: true,
       clientRegistrationDefaultApplicationType: "infer",
       postLogin: {

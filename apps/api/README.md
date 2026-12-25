@@ -31,7 +31,6 @@ Services (memory, context-vault, embedding, relation, subscription)
 Database (Drizzle ORM)
    |
    +---> PostgreSQL (pgvector)
-   +---> Redis (caching)
 ```
 
 ## API Endpoints
@@ -119,7 +118,7 @@ Use `workspaceId` as the hard team/tenant boundary. Use `scope` for hard lanes i
 
 ## Authentication
 
-Public memory API endpoints support the `X-API-Key` header. Dashboard and admin endpoints use Better Auth sessions. Shared memory routes use either-auth: API key first, then session fallback. API keys use an `mc_` prefix, are stored as SHA-256 hashes, and valid keys are cached in Redis.
+Public memory API endpoints support the `X-API-Key` header. Dashboard and admin endpoints use Better Auth sessions. Shared memory routes use either-auth: API key first, then session fallback. API keys use an `mc_` prefix, are stored as SHA-256 hashes, and are validated with one database query per request.
 
 ## Database Schema
 
@@ -277,8 +276,6 @@ Corrections use `POST /api/context-vault/memories/:id/correction`. The endpoint 
 | ------------------------ | --------------------- | ------------------------------------------ |
 | DATABASE_URL             | Yes                   | PostgreSQL connection string with pgvector |
 | OPENROUTER_API_KEY       | Yes                   | For embeddings and LLM calls               |
-| UPSTASH_REDIS_REST_URL   | Yes                   | Redis for caching                          |
-| UPSTASH_REDIS_REST_TOKEN | Yes                   | Redis auth token                           |
 | PORT                     | No                    | Server port (default: 3000)                |
 | NODE_ENV                 | No                    | dev, production, or test                   |
 | LOG_LEVEL                | No                    | Logging verbosity                          |
@@ -310,7 +307,6 @@ The API will be available at http://localhost:3000.
 | hono           | Web framework     |
 | drizzle-orm    | Database ORM      |
 | pg             | PostgreSQL driver |
-| @upstash/redis | Redis client      |
 | zod            | Validation        |
 | pino           | Logging           |
 | ai             | AI SDK            |

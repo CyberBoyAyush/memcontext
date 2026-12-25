@@ -35,8 +35,9 @@ curl "https://api.memcontext.in/api/context-vault/search?workspaceId=WORKSPACE_I
   -H "X-API-Key: $MEMCONTEXT_API_KEY"
 ```
 
-When `scopes` is provided, it takes precedence over `scope`. Results are still
-limited to the same workspace.
+Send either `scope` or `scopes`. If a request has both, the search stays inside
+`scope` and `scopes` is ignored. Results are always limited to the same
+workspace.
 
 ## Project filter
 

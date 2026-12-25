@@ -6,7 +6,7 @@ import { cors } from "hono/cors";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { checkDbConnection, closeDb } from "./db/index.js";
-import { rateLimitHealth, rateLimitGlobal } from "./middleware/rate-limit.js";
+import { rateLimitHealth, rateLimitGlobal, startRateLimitCleanup } from "./middleware/rate-limit.js";
 import { requestLogger, getRequestId } from "./middleware/request-logger.js";
 import { logger } from "./lib/logger.js";
 import {
@@ -16,6 +16,7 @@ import {
 } from "./utils/app-error.js";
 import { auth } from "./lib/auth.js";
 import { normalizeMcpOAuthRequest } from "./lib/mcp-oauth.js";
+import { handleMcpTokenRequest } from "./lib/mcp-token-refresh.js";
 import { env } from "./env.js";
 import memoriesRoutes from "./routes/memories.js";
 import apiKeysRoutes from "./routes/api-keys.js";
@@ -137,6 +138,9 @@ app.get("/health", rateLimitHealth, async (c) => {
 
 // Mount Better Auth handler (BEFORE other /api routes)
 app.on(["POST", "GET"], "/api/auth/*", async (c) => {
+  if (c.req.method === "POST" && c.req.path.endsWith("/oauth2/token")) {
+    return handleMcpTokenRequest(c.req.raw, auth.handler);
+  }
   return auth.handler(await normalizeMcpOAuthRequest(c.req.raw));
 });
 
@@ -260,11 +264,15 @@ logger.info(
 
 startMemorySourceProcessor();
 startContextVaultProcessor();
+startRateLimitCleanup();
 
-serve({
+const server = serve({
   fetch: app.fetch,
   port,
 });
+
+/** Below the 10 s a container gets before it is killed. */
+const SHUTDOWN_GRACE_MS = 8_000;
 
 const shutdown = async (signal: string) => {
   const uptime = Math.round((Date.now() - startTime) / 1000);
@@ -277,6 +285,11 @@ const shutdown = async (signal: string) => {
     "shutting down server",
   );
 
+  // Let open requests finish: a token refresh cut off halfway would cost the client its sign-in.
+  await Promise.race([
+    new Promise((resolve) => server.close(resolve)),
+    new Promise((resolve) => setTimeout(resolve, SHUTDOWN_GRACE_MS)),
+  ]);
   await closeDb();
   process.exit(0);
 };

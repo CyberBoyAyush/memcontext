@@ -208,6 +208,8 @@ export const oauthRefreshToken = pgTable(
     rotatedAt: timestamp("rotated_at"),
     rotationReplayResponse: text("rotation_replay_response"),
     rotationReplayExpiresAt: timestamp("rotation_replay_expires_at"),
+    /** Not a Better Auth field: see lib/mcp-token-refresh.ts. */
+    rotationAnswerUsedAt: timestamp("rotation_answer_used_at"),
     authTime: timestamp("auth_time"),
     confirmation: jsonb("confirmation"),
     scopes: text("scopes").array().notNull(),

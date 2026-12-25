@@ -1,5 +1,7 @@
 # MemContext - Implementation Plan
 
+> Historical: the original plan, already built and since changed (for example, Redis is gone). Use the `AGENTS.md` files for how things work today.
+
 ## Overview
 
 This plan covers implementing the Hono API backend (apps/api) and MCP server (apps/mcp). The web dashboard is deferred to a later phase.

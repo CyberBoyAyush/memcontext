@@ -97,7 +97,8 @@ console.log(results.memories);
 ```
 
 Use `scope` for one hard lane inside a workspace, or `scopes` for multi-scope
-retrieval inside the same workspace. Use `project` as a soft grouping filter
+retrieval inside the same workspace. If you pass both, the search stays inside
+`scope`; passing only `scopes` replaces the client's default scope. Use `project` as a soft grouping filter
 inside the selected scope or scopes.
 
 Corrections update extracted workspace memories. When you also provide

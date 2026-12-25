@@ -15,6 +15,7 @@ import {
 import { env } from "../env.js";
 import { auth } from "./auth.js";
 import { logger } from "./logger.js";
+import { markRefreshAnswerUsed } from "./mcp-token-refresh.js";
 
 const OFFLINE_ACCESS = "offline_access";
 const jwksCacheKey = {};
@@ -195,6 +196,7 @@ export async function verifyMcpAccessToken(
 
     if (!(await isWorkspaceMember(userId, workspaceId))) return null;
 
+    markRefreshAnswerUsed({ userId, clientId, workspaceId, issuedAt: payload.iat });
     return { userId, workspaceId, clientId };
   } catch {
     return null;

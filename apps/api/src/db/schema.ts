@@ -611,3 +611,14 @@ export const waitlist = pgTable("waitlist", {
 
 export type WaitlistRow = typeof waitlist.$inferSelect;
 export type NewWaitlistRow = typeof waitlist.$inferInsert;
+
+/** Request counters for rate limiting. UNLOGGED in the database (see its migration): fast, and fine to lose in a crash. */
+export const rateLimits = pgTable(
+  "rate_limits",
+  {
+    key: text("key").primaryKey(),
+    count: integer("count").notNull(),
+    resetAt: timestamp("reset_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [index("rate_limits_reset_at_idx").on(table.resetAt)],
+);

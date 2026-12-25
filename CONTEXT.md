@@ -28,8 +28,8 @@ Claude Desktop / Cursor / Cline
               ▼
     ┌─────────┴─────────┐
     │                   │
-Upstash Redis      Neon Postgres
-(API key cache)    (memories + pgvector)
+OpenRouter         PostgreSQL
+(models)           (memories, pgvector, rate limits)
 ```
 
 **Key Principle:** apps/api is the single source of truth. MCP and future web dashboard are thin clients.
@@ -48,12 +48,11 @@ Upstash Redis      Neon Postgres
 | ORM                   | drizzle-orm                 | 0.45.1  |
 | Migrations            | drizzle-kit                 | 0.31.8  |
 | Database Driver       | pg                          | 8.16.3  |
-| MCP SDK               | @modelcontextprotocol/sdk   | 1.25.1  |
-| Cache                 | @upstash/redis              | 1.36.0  |
-| Auth                  | better-auth                 | 1.4.9   |
+| MCP SDK               | @modelcontextprotocol/server | 2.x    |
+| Auth                  | better-auth                 | 1.7.10  |
 | AI (Embeddings + LLM) | @openrouter/ai-sdk-provider | 1.5.4   |
 
-**Database:** PostgreSQL with pgvector extension (hosted on Neon Singapore)
+**Database:** PostgreSQL with pgvector extension (self-hosted; rate limits live there too, there is no Redis)
 
 **AI Provider:** OpenRouter for embeddings (text-embedding-3-large), content rewriting, extraction, project cards and optional query variants (anthropic/claude-haiku-5.5, overridable via MEMCONTEXT_LLM_MODEL), and structured decisions - relationship classification, the combined save check (quality gate + rewrite need + expiry), the query clarity check, and reranking (typesafe/jev-1.13 via the Decisions API)
 
@@ -193,12 +192,7 @@ Both resolve to the same user. API middleware checks X-API-Key first, falls back
 - Prefix: `mc_` + first 8 characters (stored for display)
 - Storage: SHA-256 hash only
 
-**Caching:** API key validation + subscription data cached in Upstash Redis with 7-day TTL, refreshed on use via GETEX. Cache stores: user_id, plan, memory_count, memory_limit.
-
-**Cache Invalidation:**
-
-- API key revoked: delete cache entry
-- Subscription updated: delete cache entry (will refresh on next request)
+**Caching:** none. Each request validates the key with one joined query (key, membership, plan).
 
 ---
 
@@ -336,10 +330,8 @@ This approach catches:
 ## Environment Variables
 
 ```
-DATABASE_URL=postgres://...@....neon.tech/...?sslmode=require
+DATABASE_URL=postgres://...
 OPENROUTER_API_KEY=sk-or-...
-UPSTASH_REDIS_REST_URL=https://...
-UPSTASH_REDIS_REST_TOKEN=...
 BETTER_AUTH_SECRET=...
 BETTER_AUTH_URL=http://localhost:3000
 ```
