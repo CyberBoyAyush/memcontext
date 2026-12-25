@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { and, count, eq, gt, isNull, sql } from "drizzle-orm";
-import { db } from "../db/index.js";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { db, rateLimits } from "../db/index.js";
 import { oauthRefreshToken } from "../db/auth-schema.js";
 import { logger } from "./logger.js";
 
@@ -10,9 +10,11 @@ export const REFRESH_OVERLAP_SECONDS = 300;
 const LOST_ANSWER_MS = 72 * 60 * 60 * 1000;
 /** Late repeats per sign-in and week. Hooks killed mid-refresh need a few; someone sharing a stolen token needs them all the time. */
 const LATE_REPEATS_PER_WEEK = 5;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const ANSWER_READY_TIMEOUT_MS = 3_000;
 const ANSWER_POLL_MS = 100;
 const REPLAY_ALLOWED_MS = 60_000;
+const REPLAY_MARGIN_MS = 5_000;
 const USED_ANSWERS_REMEMBERED = 5_000;
 
 type RefreshRow = typeof oauthRefreshToken.$inferSelect;
@@ -65,19 +67,39 @@ async function isLostAnswer(row: RefreshRow): Promise<boolean> {
     .from(oauthRefreshToken)
     .where(and(grant, isNull(oauthRefreshToken.revoked), eq(oauthRefreshToken.createdAt, row.rotatedAt)))
     .limit(1);
-  if (!active) return false;
-  // Only a late repeat leaves an expiry this far behind its rotation.
-  const [late] = await db
-    .select({ count: count() })
-    .from(oauthRefreshToken)
-    .where(
-      and(
-        grant,
-        gt(oauthRefreshToken.rotatedAt, new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)),
-        sql`${oauthRefreshToken.rotationReplayExpiresAt} > ${oauthRefreshToken.rotatedAt} + make_interval(secs => ${REFRESH_OVERLAP_SECONDS + REPLAY_ALLOWED_MS / 1000})`,
-      ),
-    );
-  return late.count < LATE_REPEATS_PER_WEEK;
+  return !!active;
+}
+
+/** Opens a short repeat window for a lost answer and counts it. Requests inside that window share it. */
+async function openLateRepeat(row: RefreshRow): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [current] = await tx
+      .select({ repeatableUntil: oauthRefreshToken.rotationReplayExpiresAt })
+      .from(oauthRefreshToken)
+      .where(eq(oauthRefreshToken.id, row.id))
+      .for("update");
+    if (!current) return false;
+    if ((current.repeatableUntil?.getTime() ?? 0) > Date.now() + REPLAY_MARGIN_MS) return true;
+
+    const expired = sql`${rateLimits.resetAt} < now()`;
+    const [{ count }] = await tx
+      .insert(rateLimits)
+      .values({ key: `mcp-late-refresh:${row.authorizationCodeId}`, count: 1, resetAt: new Date(Date.now() + WEEK_MS) })
+      .onConflictDoUpdate({
+        target: rateLimits.key,
+        set: {
+          count: sql`CASE WHEN ${expired} THEN 1 ELSE ${rateLimits.count} + 1 END`,
+          resetAt: sql`CASE WHEN ${expired} THEN excluded.reset_at ELSE ${rateLimits.resetAt} END`,
+        },
+      })
+      .returning({ count: rateLimits.count });
+    if (count > LATE_REPEATS_PER_WEEK) return false;
+    await tx
+      .update(oauthRefreshToken)
+      .set({ rotationReplayExpiresAt: new Date(Date.now() + REPLAY_ALLOWED_MS) })
+      .where(eq(oauthRefreshToken.id, row.id));
+    return true;
+  });
 }
 
 /** Client id as sent in the form or in an HTTP Basic header. */
@@ -106,9 +128,12 @@ async function refreshRotatedToken(token: string, found: RefreshRow, clientId: s
     row = ready;
   }
   const replayUntil = new Date(Date.now() + REPLAY_ALLOWED_MS);
-  if (overlaps || (await isLostAnswer(row))) {
+  if (overlaps) {
     await db.update(oauthRefreshToken).set({ rotationReplayExpiresAt: replayUntil }).where(eq(oauthRefreshToken.id, row.id));
-    if (!overlaps) logger.info({ clientId: row.clientId, userId: row.userId }, "mcp refresh answer repeated: it was never used");
+    return handle(request);
+  }
+  if ((await isLostAnswer(row)) && (await openLateRepeat(row))) {
+    logger.info({ clientId: row.clientId, userId: row.userId }, "mcp refresh answer repeated: it was never used");
     return handle(request);
   }
 

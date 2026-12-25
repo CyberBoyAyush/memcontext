@@ -770,6 +770,17 @@ try {
       `answer lost 10 h ago: ${lost.status}`,
     );
 
+    // Late repeats are capped per sign-in, also for one and the same lost answer. Requests at the same time count once.
+    const retried = await signIn();
+    await refresh(retried);
+    for (let repeat = 1; repeat <= 5; repeat++) {
+      await age(1);
+      const late = await Promise.all([refresh(retried), refresh(retried)]);
+      assert(late.every((r) => r.status === 200), `late repeat ${repeat}: ${late.map((r) => r.status)}`);
+    }
+    await age(1);
+    assert((await refresh(retried)).status === 400, "late repeats are not capped");
+
     const third = await refresh(second);
     assert(third.status === 200, `next refresh: ${third.status}`);
     assert(

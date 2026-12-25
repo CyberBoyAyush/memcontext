@@ -832,6 +832,10 @@ paths:
       description: |
         Search saved memories with a natural-language query. Use filters such
         as scope, project, and category when your app needs narrower results.
+
+        Results come best match first. The order starts from `relevance` and also favors memories
+        the first search ranked high and the one that answers the query most directly, so `relevance`
+        is not always strictly descending.
       parameters:
         - in: query
           name: query

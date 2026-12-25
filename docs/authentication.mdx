@@ -49,7 +49,7 @@ This path is intended for everyday Claude usage. API-key headers and config file
 The same OAuth flow works for any client that supports remote MCP authorization (MCP spec 2026-07-28 and earlier), including ChatGPT, Claude Code, Codex CLI, Cursor, VS Code, and OpenCode. Point the client at `https://mcp.memcontext.in/mcp` without an API key header; it discovers MemContext's authorization server automatically, using Client ID Metadata Documents where supported and dynamic client registration otherwise.
 
 - On the consent screen, choose the workspace the connection should use. Each connection stays bound to that workspace.
-- Connections stay signed in: clients receive refresh tokens and renew access in the background, so you will not be asked to re-authorize every hour.
+- Connections stay signed in: clients receive refresh tokens and renew access in the background, so you will not be asked to re-authorize every hour. A client that loses the reply to a renewal can repeat it. If an old, already used refresh token shows up again, only that connection is signed out.
 - API keys keep working exactly as before and take precedence when a request includes both.
 
 ## Rate limits

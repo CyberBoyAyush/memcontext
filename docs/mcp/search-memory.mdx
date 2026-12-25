@@ -50,7 +50,7 @@ search_memory({
 }
 ```
 
-Each result includes a `relevance` score from 0 to 1, the date it was saved and, when known, the app that saved it (`client`).
+Results come best match first. Each includes a `relevance` score from 0 to 1 (the order also weighs other signals, so scores are not always strictly descending), the date it was saved and, when known, the app that saved it (`client`).
 
 When a memory replaced older values, the result also includes `previous` (newest first). The MCP tool shows results compactly, with the project and date, the id (for updates) and what changed:
 

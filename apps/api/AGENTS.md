@@ -76,7 +76,7 @@ The dashboard consent UI is `/oauth/consent`. It uses `authClient.oauth2.consent
 
 `apps/api/src/lib/mcp-token-refresh.ts` wraps `/oauth2/token` so clients are not signed out by normal accidents. A refresh token works once, but:
 - Refreshes with the same token within 5 minutes all get the first one's answer (503 with Retry-After while it is not stored yet).
-- A client that lost the answer can retry for 72 h, as long as the new access token was never used (`rotation_answer_used_at`, set in `verifyMcpAccessToken`) and the new refresh token is still the active one. At most 5 such late retries per sign-in and week.
+- A client that lost the answer can retry for 72 h, as long as the new access token was never used (`rotation_answer_used_at`, set in `verifyMcpAccessToken`) and the new refresh token is still the active one. At most 5 such late retries per sign-in and week, counted in `rate_limits` (retries within the same minute count once).
 - Any other reuse ends that one grant, not the user's other devices on the same client.
 
 End-to-end verification against the dev DB with API + MCP running: `pnpm --filter=@memcontext/api test:mcp-oauth`.
